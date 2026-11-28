@@ -266,3 +266,7 @@ $string['logtime'] = 'זמן';
 $string['loguser'] = 'משתמש';
 $string['logaction'] = 'פעולה';
 $string['actionrecover'] = 'שחזור';
+$string['actiondownload'] = 'הורדה';
+$string['directdownload'] = 'הורדה ישירה';
+$string['downloadlogged'] = 'ההקלטה #{$a} ירדה.';
+$string['downloadloggedfailed'] = 'הורדת ההקלטה #{$a} נכשלה.';

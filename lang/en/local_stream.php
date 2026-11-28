@@ -266,3 +266,7 @@ $string['logtime'] = 'Time';
 $string['loguser'] = 'User';
 $string['logaction'] = 'Action';
 $string['actionrecover'] = 'Restore';
+$string['actiondownload'] = 'Download';
+$string['directdownload'] = 'Direct download';
+$string['downloadlogged'] = 'Recording #{$a} was downloaded.';
+$string['downloadloggedfailed'] = 'Downloading recording #{$a} failed.';

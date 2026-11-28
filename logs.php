@@ -49,9 +49,20 @@ $logs = $logstable
         ? $DB->get_records('local_stream_action_log', ['recid' => $id], 'timecreated DESC, id DESC')
         : [];
 
+$help = new local_stream_help();
+$downloadurl = new moodle_url('/local/stream/index.php', ['action' => 'download', 'id' => $id]);
+
 echo $OUTPUT->header();
 echo $OUTPUT->heading($title . ': ' . format_string($recording->topic));
-echo html_writer::div(html_writer::link(new moodle_url('/local/stream/index.php'), get_string('browselist', 'local_stream')));
+echo html_writer::div(
+        html_writer::link(new moodle_url('/local/stream/index.php'), get_string('browselist', 'local_stream'))
+        . ' | '
+        . html_writer::link($downloadurl, get_string('directdownload', 'local_stream'))
+);
+$directfile = $help->recording_direct_file_url($recording);
+if ($directfile !== '') {
+    echo html_writer::div(html_writer::link($directfile, $directfile, ['target' => '_blank', 'rel' => 'noreferrer']));
+}
 
 if (!$logstable) {
     echo $OUTPUT->notification(get_string('logstablenotready', 'local_stream'), \core\output\notification::NOTIFY_ERROR);
@@ -84,15 +95,19 @@ foreach ($logs as $log) {
             $userlabel = html_writer::link(new moodle_url('/user/profile.php', ['id' => $user->id]), fullname($user));
         }
     }
-    $action = $log->action === 'recover'
-            ? get_string('actionrecover', 'local_stream')
-            : s($log->action);
+    if ($log->action === 'recover') {
+        $action = get_string('actionrecover', 'local_stream');
+    } else if ($log->action === 'download') {
+        $action = get_string('actiondownload', 'local_stream');
+    } else {
+        $action = s($log->action);
+    }
     $status = !empty($log->success)
             ? get_string('logsuccess', 'local_stream')
             : get_string('logfailed', 'local_stream');
     $detail = $log->detail === null || $log->detail === ''
             ? ''
-            : html_writer::tag('pre', s($log->detail), ['style' => 'white-space: pre-wrap; margin: 0;']);
+            : html_writer::tag('pre', local_stream_log_detail_html($log->detail), ['style' => 'white-space: pre-wrap; margin: 0;']);
     $table->data[] = [
             userdate((int) $log->timecreated),
             $userlabel,
@@ -105,3 +120,27 @@ foreach ($logs as $log) {
 
 echo html_writer::table($table);
 echo $OUTPUT->footer();
+
+/**
+ * Escape log text and turn URLs into links.
+ *
+ * @param string $detail
+ * @return string
+ */
+function local_stream_log_detail_html(string $detail): string {
+    $parts = preg_split('#(https?://\S+)#', $detail, -1, PREG_SPLIT_DELIM_CAPTURE);
+    if ($parts === false) {
+        return s($detail);
+    }
+    $html = '';
+    foreach ($parts as $part) {
+        if (preg_match('#^https?://#', $part)) {
+            $url = rtrim($part, '.,);');
+            $html .= html_writer::link($url, $url, ['target' => '_blank', 'rel' => 'noreferrer']);
+            $html .= s(substr($part, strlen($url)));
+        } else {
+            $html .= s($part);
+        }
+    }
+    return $html;
+}

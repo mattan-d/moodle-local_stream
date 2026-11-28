@@ -215,6 +215,13 @@ class local_stream_help {
     public $recoverzoomtrash = false;
 
     /**
+     * Download that is currently streaming, so the success log can be written before the response ends.
+     *
+     * @var array{recid: int, detail: string}|null
+     */
+    private $pendingdownloadlog = null;
+
+    /**
      * Constructor function.
      * Initializes the object by setting the 'config' property using the 'local_stream' configuration.
      */
@@ -1942,6 +1949,7 @@ class local_stream_help {
 
         if ($this->config->platform == $this::PLATFORM_ZOOM) {
             $result = $this->recover_zoom_stored_recording($meeting);
+            $result['detail'] .= "\n" . $this->recording_log_download_detail($meeting);
             $this->log_recording_action((int) $meeting->id, 'recover', $result['success'], $result['message'], $result['detail']);
             if ($result['success']) {
                 $this->requeue_recovered_recording($meeting);
@@ -1991,7 +1999,7 @@ class local_stream_help {
                 $ok
                         ? get_string('recordingcycle', 'local_stream', $meeting->id)
                         : get_string('error', 'local_stream'),
-                $detail
+                trim($detail . "\n" . $this->recording_log_download_detail($meeting))
         );
         if ($ok) {
             $save = new stdClass();
@@ -2202,6 +2210,45 @@ class local_stream_help {
     }
 
     /**
+     * Zoom/Webex file URL stored on the recording, when the provider gave one.
+     *
+     * @param stdClass $record local_stream_rec row
+     * @return string
+     */
+    public function recording_direct_file_url(stdClass $record): string {
+        $data = $record->recordingdata ?? null;
+        if (is_string($data)) {
+            $data = json_decode($data);
+        }
+        if (!is_object($data)) {
+            return '';
+        }
+        foreach (['download_url', 'downloadUrl'] as $key) {
+            if (!empty($data->$key) && is_string($data->$key)) {
+                return $data->$key;
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Links written into an action log: the plugin download and the provider file URL.
+     *
+     * @param stdClass $record local_stream_rec row
+     * @return string
+     */
+    public function recording_log_download_detail(stdClass $record): string {
+        $lines = [
+                (new moodle_url('/local/stream/index.php', ['action' => 'download', 'id' => $record->id]))->out(false),
+        ];
+        $direct = $this->recording_direct_file_url($record);
+        if ($direct !== '') {
+            $lines[] = $direct;
+        }
+        return implode("\n", $lines);
+    }
+
+    /**
      * Download a recording: Stream API when streamid exists, otherwise legacy play URL.
      *
      * @param int $id The local_stream_rec ID.
@@ -2215,18 +2262,46 @@ class local_stream_help {
             return false;
         }
 
+        $downloaddetail = $this->recording_log_download_detail($recording);
         if (!empty($recording->streamid)) {
-            return $this->stream_download_video_file(
+            $this->pendingdownloadlog = [
+                    'recid' => (int) $recording->id,
+                    'detail' => $downloaddetail,
+            ];
+            $ok = $this->stream_download_video_file(
                     (int) $recording->streamid,
                     (string) ($recording->topic ?? '')
             );
+            $this->pendingdownloadlog = null;
+            $this->log_recording_action(
+                    (int) $recording->id,
+                    'download',
+                    false,
+                    get_string('downloadloggedfailed', 'local_stream', $recording->id),
+                    $downloaddetail
+            );
+            return $ok;
         }
 
         $downloadurl = $this->get_meeting($recording);
         if ($downloadurl) {
+            $this->log_recording_action(
+                    (int) $recording->id,
+                    'download',
+                    true,
+                    get_string('downloadlogged', 'local_stream', $recording->id),
+                    $downloaddetail . "\n" . $downloadurl
+            );
             redirect(new moodle_url($downloadurl, ['forcedownload' => 1]));
         }
 
+        $this->log_recording_action(
+                (int) $recording->id,
+                'download',
+                false,
+                get_string('downloadloggedfailed', 'local_stream', $recording->id),
+                $downloaddetail
+        );
         return false;
     }
 
@@ -2350,6 +2425,15 @@ class local_stream_help {
         curl_close($ch);
 
         if ($headerssent) {
+            if (!empty($this->pendingdownloadlog['recid'])) {
+                $this->log_recording_action(
+                        (int) $this->pendingdownloadlog['recid'],
+                        'download',
+                        true,
+                        get_string('downloadlogged', 'local_stream', $this->pendingdownloadlog['recid']),
+                        (string) ($this->pendingdownloadlog['detail'] ?? '')
+                );
+            }
             // Binary already started; finish the response.
             exit;
         }
