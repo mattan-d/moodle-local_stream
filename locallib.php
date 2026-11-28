@@ -4435,11 +4435,13 @@ class local_stream_help {
         $url = rtrim((string) ($this->config->streamurl ?? ''), '/') . '/webservice/api/v1';
 
         // Sanitize free-text fields that may contain emoji / special chars from Zoom topics.
+        $sanitized = [];
         foreach (['topic', 'description', 'coursename', 'firstname', 'lastname'] as $field) {
             if (!empty($data[$field]) && is_string($data[$field])) {
                 $clean = $this->sanitize_stream_text($data[$field]);
                 if ($clean !== $data[$field]) {
-                    mtrace('Task: Sanitized ' . $field . ': "' . $data[$field] . '" → "' . $clean . '"');
+                    $before = trim(preg_replace('/\s+/u', ' ', $data[$field]) ?? $data[$field]);
+                    $sanitized[] = $field . ': "' . $before . '" → "' . $clean . '"';
                 }
                 $data[$field] = $clean !== '' ? $clean : ('recording-' . time());
             }
@@ -4470,11 +4472,6 @@ class local_stream_help {
         ];
 
         $started = microtime(true);
-        mtrace('Task: Calling Stream API ' . $url
-                . ' topic="' . ($data['topic'] ?? '') . '"'
-                . ' hostname=' . $data['hostname']
-                . ' fields=' . implode(',', array_keys($data)));
-
         $curl = new \curl();
         $jsonresult = $curl->post($url, $data, $options);
 
@@ -4486,16 +4483,11 @@ class local_stream_help {
         $response = json_decode($raw);
         $responsearr = json_decode($raw, true);
 
-        mtrace('Task: Stream API responded in ' . $elapsed . 's http=' . $httpcode
-                . ($curlerror !== '' ? ' curl_error=' . $curlerror : ''));
-
         // Success: object with streamid, or bare numeric id.
         if (is_object($response) && isset($response->streamid) && $response->streamid) {
-            mtrace('Task: Stream ID: ' . $response->streamid);
             return $response->streamid;
         }
         if (is_numeric($raw) && (int) $raw > 0) {
-            mtrace('Task: Stream ID: ' . (int) $raw);
             return (int) $raw;
         }
 
@@ -4519,6 +4511,13 @@ class local_stream_help {
                     . ($requestdomain !== '' ? ' blocked_domain=' . $requestdomain : '');
         }
 
+        if ($sanitized) {
+            mtrace('Task: Sanitized ' . implode(' | ', $sanitized));
+        }
+        mtrace('Task: Calling Stream API ' . $url
+                . ' hostname=' . $data['hostname']
+                . ' fields=' . implode(',', array_keys($data))
+                . ' responded in ' . $elapsed . 's');
         mtrace('Task: error can\'t upload video to stream'
                 . $blockednote
                 . ' request_url=' . $url

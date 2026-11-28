@@ -77,12 +77,7 @@ class upload extends \core\task\scheduled_task {
         $index = 0;
         foreach ($meetings as $meeting) {
             $index++;
-            mtrace('Task: Processing ' . $index . '/' . $totalcount
-                    . ' recording #' . $meeting->id
-                    . ' topic="' . $meeting->topic . '"'
-                    . ' email=' . $meeting->email
-                    . ' status=' . $meeting->status
-                    . ' tries=' . $meeting->tries);
+            $topicline = trim(preg_replace('/\s+/u', ' ', (string) $meeting->topic) ?? (string) $meeting->topic);
 
             if ($meeting->tries > 2 && $meeting->status == $help::MEETING_STATUS_PROCESS) {
                 $meeting->status = $help::MEETING_STATUS_INVALID;
@@ -213,10 +208,8 @@ class upload extends \core\task\scheduled_task {
                     ? $meeting->meetingdata
                     : json_encode($meeting->meetingdata);
             $stream['hostname'] = rtrim((string) $CFG->wwwroot, '/');
-            mtrace('Task: hostname=' . $stream['hostname']);
 
             if ($course && isset($course->id)) {
-                mtrace('Task: Course linked #' . $course->id . ' "' . $course->fullname . '"');
                 $context = \context_course::instance($course->id);
                 $tags = \core_tag_tag::get_item_tags('core', 'course', $course->id, $context->id);
                 if ($tags) {
@@ -246,7 +239,6 @@ class upload extends \core\task\scheduled_task {
                 $meeting->tries = ((int) $meeting->tries) + 1;
                 $DB->update_record('local_stream_rec', $meeting);
 
-                mtrace('Task: Uploading to Stream (try ' . $meeting->tries . ')…');
                 $videoid = $help->upload_stream($stream);
             }
 
@@ -269,13 +261,19 @@ class upload extends \core\task\scheduled_task {
                     \core\task\manager::queue_adhoc_task($task);
                 }
 
-                if (isset($stream['ccurl'])) {
-                    mtrace('Task: Video #' . $videoid . ' file with closed caption (CC) successfully uploaded to Stream.');
-                } else {
-                    mtrace('Task: Video #' . $videoid . ' file successfully uploaded to Stream.');
-                }
+                mtrace('Task: ' . $index . '/' . $totalcount
+                        . ' #' . $meeting->id
+                        . ' streamid=' . $videoid
+                        . ($course ? ' course=' . $course->id : '')
+                        . (isset($stream['ccurl']) ? ' cc' : '')
+                        . ' topic="' . $topicline . '"'
+                        . ' email=' . $meeting->email);
             } else {
-                mtrace('Task: Upload did not complete for recording #' . $meeting->id);
+                mtrace('Task: ' . $index . '/' . $totalcount
+                        . ' #' . $meeting->id
+                        . ' upload failed'
+                        . ' topic="' . $topicline . '"'
+                        . ' email=' . $meeting->email);
             }
         }
 
