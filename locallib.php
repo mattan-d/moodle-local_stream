@@ -647,9 +647,10 @@ class local_stream_help {
     }
 
     /**
-     * A student can see a hidden recording, but cannot open it.
+     * A student can see a recording whose course activity is hidden, but cannot open it.
      *
-     * Hidden means the recording itself is hidden, or its activity is hidden in the course.
+     * The recordings-board visibility flag is ignored. The lock follows the activity
+     * eye in the course. A recording with no course activity stays open.
      *
      * @param array|stdClass $row
      * @return bool
@@ -658,16 +659,66 @@ class local_stream_help {
         if ($this->has_capability_to_edit()) {
             return false;
         }
-        $row = (array) $row;
-        if (empty($row['visible'])) {
-            return true;
-        }
-        $moduleid = (int) ($row['moduleid'] ?? 0);
-        if ($moduleid < 1) {
+        $activities = $this->recording_course_activities($row);
+        if (!$activities) {
             return false;
         }
-        $cm = get_coursemodule_from_instance('stream', $moduleid, 0, false, IGNORE_MISSING);
-        return $cm && empty($cm->visible);
+        foreach ($activities as $cm) {
+            if (!empty($cm->visible)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Course activities that show this recording.
+     *
+     * @param array|stdClass $row
+     * @return stdClass[] course module records keyed by id
+     */
+    private function recording_course_activities($row): array {
+        global $DB;
+
+        $row = (array) $row;
+        $cms = [];
+        $moduleid = (int) ($row['moduleid'] ?? 0);
+        $courseid = (int) ($row['course'] ?? 0);
+        if ($moduleid > 0 && $DB->get_manager()->table_exists('stream')) {
+            $cm = get_coursemodule_from_instance('stream', $moduleid, $courseid, false, IGNORE_MISSING);
+            if (!$cm && $courseid > 0) {
+                $cm = get_coursemodule_from_instance('stream', $moduleid, 0, false, IGNORE_MISSING);
+            }
+            if ($cm) {
+                $cms[$cm->id] = $cm;
+            }
+        }
+        if ($moduleid > 0 && !$cms && (int) $this->config->platform === self::PLATFORM_TEAMS
+                && $DB->get_manager()->table_exists('url')) {
+            $cm = get_coursemodule_from_instance('url', $moduleid, $courseid, false, IGNORE_MISSING);
+            if ($cm) {
+                $cms[$cm->id] = $cm;
+            }
+        }
+
+        $streamid = (int) ($row['streamid'] ?? 0);
+        if ($streamid > 0 && $DB->get_manager()->table_exists('stream')) {
+            $streams = $DB->get_records_sql(
+                    "SELECT s.id, s.course
+                       FROM {stream} s
+                      WHERE CONCAT(',', REPLACE(s.identifier, ' ', ''), ',')
+                            LIKE CONCAT('%,', :streamid, ',%')",
+                    ['streamid' => $streamid]
+            );
+            foreach ($streams as $stream) {
+                $cm = get_coursemodule_from_instance('stream', $stream->id, $stream->course, false, IGNORE_MISSING);
+                if ($cm) {
+                    $cms[$cm->id] = $cm;
+                }
+            }
+        }
+
+        return $cms;
     }
 
     /**
