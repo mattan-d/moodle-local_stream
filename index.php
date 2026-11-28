@@ -226,6 +226,7 @@ foreach ($data as $row) {
             'course' => new pix_icon('i/course', get_string('embedincourse', 'local_stream'), 'moodle', ['class' => 'mr-2']),
             'delete' => new pix_icon('t/delete', get_string('delete'), 'moodle', ['class' => 'mr-2']),
             'restore' => new pix_icon('t/restore', get_string('restore'), 'moodle', ['class' => 'mr-2']),
+            'logs' => new pix_icon('i/report', get_string('viewlogs', 'local_stream'), 'moodle', ['class' => 'mr-2']),
             'download' => new pix_icon('t/download', get_string('download'), 'moodle', ['class' => 'mr-2']),
             'warning' => new pix_icon('i/warning', get_string('warning')),
             'invalid' => new pix_icon('i/invalid', get_string('invalid', 'local_stream')),
@@ -289,6 +290,17 @@ foreach ($data as $row) {
         $buttons .= $OUTPUT->action_icon(new moodle_url('/local/stream/index.php',
                 ['action' => 'download', 'id' => $row['id']]), $icon, null,
                 ['class' => $menuitemclass], true);
+
+        $icon = $icons['restore'];
+        $buttons .= $OUTPUT->action_icon(new moodle_url('/local/stream/index.php',
+                ['action' => 'recover', 'id' => $row['id'], 'sesskey' => sesskey()]),
+                $icon,
+                new confirm_action(get_string('confirmrecover', 'local_stream')),
+                ['class' => $menuitemclass], true);
+
+        $icon = $icons['logs'];
+        $buttons .= $OUTPUT->action_icon(new moodle_url('/local/stream/logs.php', ['id' => $row['id']]),
+                $icon, null, ['class' => $menuitemclass], true);
     }
 
     $coursepage = '-';
