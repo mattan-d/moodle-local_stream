@@ -1349,35 +1349,182 @@ class local_stream_help {
      * @return bool
      */
     public function clear_zoom_recording_passcode($meeting): bool {
+        $result = $this->unlock_zoom_recording_permissions($meeting);
+        foreach ($result['lines'] as $line) {
+            mtrace('Task: ' . $line);
+        }
+        return $result['unlocked'];
+    }
+
+    /**
+     * Zoom meeting identifiers that can be used in a recordings API path.
+     *
+     * @param object $meeting
+     * @return string[]
+     */
+    private function zoom_recording_targets($meeting): array {
+        $targets = [];
         $uuid = trim((string) ($meeting->uuid ?? ''));
-        $meetingid = trim((string) ($meeting->id ?? ''));
         if ($uuid !== '') {
-            $target = $this->encode_uuid($uuid);
-        } else if ($meetingid !== '') {
-            $target = rawurlencode($meetingid);
-        } else {
-            mtrace('Task: Cannot clear recording passcode without a meeting id.');
-            return false;
+            $targets[] = $this->encode_uuid($uuid);
+            if (strpbrk($uuid, '=+/') !== false) {
+                $targets[] = rawurlencode($uuid);
+            }
+        }
+        $meetingid = trim((string) ($meeting->id ?? ''));
+        if ($meetingid !== '') {
+            $targets[] = rawurlencode($meetingid);
+        }
+        return array_values(array_unique($targets));
+    }
+
+    /**
+     * Open a recovered Zoom recording so the file can be downloaded.
+     *
+     * Clears the passcode, turns off viewer authentication, allows download,
+     * and shares the recording publicly. Each setting is sent on its own so one
+     * rejected field does not keep the others locked.
+     *
+     * @param object $meeting Meeting with uuid and/or id
+     * @return array{unlocked: bool, lines: string[]}
+     */
+    private function unlock_zoom_recording_permissions($meeting): array {
+        $targets = $this->zoom_recording_targets($meeting);
+        if (!$targets) {
+            return ['unlocked' => false, 'lines' => ['Recording permissions: missing Zoom meeting id']];
         }
 
-        $info = $this->call_zoom_api(
-                'meetings/' . $target . '/recordings/settings',
-                [
+        $payloads = [
+                'access' => [
                         'password' => '',
                         'viewer_download' => true,
                         'recording_authentication' => false,
                 ],
-                'patch',
-                true,
-                true
-        );
-        $code = is_array($info) ? (int) ($info['http_code'] ?? 0) : 0;
-        if ($code === 204) {
-            mtrace('Task: Recording passcode removed.');
-            return true;
+                'share' => [
+                        'share_recording' => 'publicly',
+                ],
+                'registration' => [
+                        'on_demand' => false,
+                        'approval_type' => 2,
+                ],
+        ];
+
+        $lines = [];
+        $opened = [];
+        foreach ($targets as $target) {
+            foreach ($payloads as $name => $payload) {
+                if (!empty($opened[$name])) {
+                    continue;
+                }
+                $url = 'meetings/' . $target . '/recordings/settings';
+                $result = $this->call_zoom_api($url, $payload, 'patch', false, true, true);
+                $code = (is_array($result) && isset($result['info']['http_code'])) ? (int) $result['info']['http_code'] : 0;
+                $message = '';
+                if (is_array($result) && is_object($result['response'] ?? null) && !empty($result['response']->message)) {
+                    $message = (string) $result['response']->message;
+                }
+                $line = 'PATCH ' . $url . ' ' . $name . ' -> HTTP ' . $code;
+                if ($message !== '') {
+                    $line .= ' ' . $message;
+                }
+                $lines[] = $line;
+                if ($code === 204) {
+                    $opened[$name] = true;
+                }
+            }
+            if (count($opened) === count($payloads)) {
+                break;
+            }
         }
-        mtrace('Task: Could not remove recording passcode. HTTP ' . $code);
-        return false;
+
+        return [
+                'unlocked' => !empty($opened['access']) && !empty($opened['share']),
+                'lines' => $lines,
+        ];
+    }
+
+    /**
+     * Read the Zoom recording again and store a download URL that is not blocked.
+     *
+     * @param stdClass $record local_stream_rec row, updated in place
+     * @param object $meeting Zoom meeting with uuid and/or id
+     * @param bool $unlocked True when public sharing and download were opened
+     * @return array{lines: string[], files: array}
+     */
+    private function refresh_zoom_recording_download(stdClass $record, $meeting, bool $unlocked): array {
+        global $DB;
+
+        $lines = [];
+        $files = [];
+        $response = null;
+        $code = 0;
+        foreach ($this->zoom_recording_targets($meeting) as $target) {
+            $url = 'meetings/' . $target . '/recordings?include_fields=download_access_token&ttl=604800';
+            $result = $this->call_zoom_api($url, [], 'get', false, true, true);
+            $code = (is_array($result) && isset($result['info']['http_code'])) ? (int) $result['info']['http_code'] : 0;
+            $response = (is_array($result) && is_object($result['response'] ?? null)) ? $result['response'] : null;
+            $files = ($response && isset($response->recording_files) && is_array($response->recording_files))
+                    ? $response->recording_files
+                    : [];
+            $message = ($response && !empty($response->message)) ? (string) $response->message : '';
+            $line = 'GET meetings/' . $target . '/recordings -> HTTP ' . $code . ' files=' . count($files);
+            if ($message !== '') {
+                $line .= ' ' . $message;
+            }
+            $lines[] = $line;
+            if ($code === 200 && $files) {
+                break;
+            }
+        }
+
+        $wanted = (string) ($record->recordingid ?? '');
+        $file = null;
+        foreach ($files as $candidate) {
+            if (!is_object($candidate)) {
+                continue;
+            }
+            if ($wanted !== '' && (string) ($candidate->id ?? '') === $wanted) {
+                $file = $candidate;
+                break;
+            }
+            if ($file === null && isset($candidate->file_type) && strtolower((string) $candidate->file_type) === 'mp4') {
+                $file = $candidate;
+            }
+        }
+        if ($file && !empty($file->download_url)) {
+            $url = (string) $file->download_url;
+            $passcode = '';
+            if ($response) {
+                $passcode = (string) ($response->recording_play_passcode ?? $response->password ?? '');
+            }
+            if ($passcode !== '' && strpos($url, 'pwd=') === false) {
+                $url .= (strpos($url, '?') === false ? '?' : '&') . 'pwd=' . rawurlencode($passcode);
+            }
+            $token = ($response && !empty($response->download_access_token))
+                    ? (string) $response->download_access_token
+                    : '';
+            if (!$unlocked && $token !== '' && strpos($url, 'access_token=') === false) {
+                $url .= (strpos($url, '?') === false ? '?' : '&') . 'access_token=' . rawurlencode($token);
+            }
+            $data = json_decode((string) ($record->recordingdata ?? ''));
+            if (!is_object($data)) {
+                $data = new stdClass();
+            }
+            $data->download_url = $url;
+            if (!empty($file->play_url)) {
+                $data->play_url = (string) $file->play_url;
+            }
+            $record->recordingdata = json_encode($data);
+            if (!empty($record->id)) {
+                $update = new stdClass();
+                $update->id = $record->id;
+                $update->recordingdata = $record->recordingdata;
+                $DB->update_record('local_stream_rec', $update);
+            }
+            $lines[] = 'Download URL updated';
+        }
+
+        return ['lines' => $lines, 'files' => $files];
     }
 
     /**
@@ -2069,19 +2216,25 @@ class local_stream_help {
             }
         }
 
-        if ($uuid !== '') {
-            $active = $this->zoom_recording_files($zoommeeting);
-            $activeids = [];
-            foreach ($active as $file) {
-                if (is_object($file) && !empty($file->id)) {
-                    $activeids[] = (string) $file->id;
-                }
+        $unlock = $this->unlock_zoom_recording_permissions($zoommeeting);
+        foreach ($unlock['lines'] as $line) {
+            $lines[] = $line;
+        }
+        $refreshed = $this->refresh_zoom_recording_download($record, $zoommeeting, $unlock['unlocked']);
+        foreach ($refreshed['lines'] as $line) {
+            $lines[] = $line;
+        }
+        $active = $refreshed['files'];
+        $activeids = [];
+        foreach ($active as $file) {
+            if (is_object($file) && !empty($file->id)) {
+                $activeids[] = (string) $file->id;
             }
-            $lines[] = 'Active recording files: ' . count($active);
-            $fileisactive = $recordingid !== '' && in_array($recordingid, $activeids, true);
-            if ($fileisactive || ($recordingid === '' && $active)) {
-                $success = true;
-            }
+        }
+        $lines[] = 'Active recording files: ' . count($active);
+        $fileisactive = $recordingid !== '' && in_array($recordingid, $activeids, true);
+        if ($fileisactive || ($recordingid === '' && $active) || $success) {
+            $success = true;
         }
 
         return [
@@ -2283,7 +2436,8 @@ class local_stream_help {
             return $ok;
         }
 
-        $downloadurl = $this->get_meeting($recording);
+        $directfile = $this->recording_direct_file_url($recording);
+        $downloadurl = $directfile !== '' ? $directfile : $this->get_meeting($recording);
         if ($downloadurl) {
             $this->log_recording_action(
                     (int) $recording->id,
@@ -2292,7 +2446,7 @@ class local_stream_help {
                     get_string('downloadlogged', 'local_stream', $recording->id),
                     $downloaddetail . "\n" . $downloadurl
             );
-            redirect(new moodle_url($downloadurl, ['forcedownload' => 1]));
+            redirect(new moodle_url($downloadurl));
         }
 
         $this->log_recording_action(
