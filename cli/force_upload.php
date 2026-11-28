@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Re-queue recordings whose status is failed, then upload only those recordings.
+ * Upload recordings whose status is failed or queued.
  *
  * @package    local_stream
  * @copyright  2026 mattandor <mattan@centricapp.co.il>
@@ -46,14 +46,15 @@ if ($unrecognized) {
 }
 
 if ($options['help']) {
-    $help = "Upload only recordings whose status is failed.
+    $help = "Upload recordings whose status is failed or queued.
 
 Failed recordings are put back on the upload queue (status 0, tries 0).
-The upload task then runs for those recordings only.
+Queued recordings are included as they are. The upload task then runs
+for those recordings only.
 
 Options:
--n, --dry-run     Show how many failed recordings would be uploaded, then stop
---queue-only      Queue the failed recordings and leave the upload to cron
+-n, --dry-run     Show how many recordings would be uploaded, then stop
+--queue-only      Reset the failed recordings and leave the upload to cron
 -h, --help        Print out this help
 
 Examples:
@@ -70,11 +71,16 @@ global $DB;
 @set_time_limit(0);
 raise_memory_limit(MEMORY_HUGE);
 
-$select = 'status = :failed';
-$params = ['failed' => local_stream_help::MEETING_STATUS_INVALID];
+$select = 'status = :failed OR status = :queued';
+$params = [
+        'failed' => local_stream_help::MEETING_STATUS_INVALID,
+        'queued' => local_stream_help::MEETING_STATUS_QUEUE,
+];
 $ids = $DB->get_fieldset_select('local_stream_rec', 'id', $select, $params);
 $count = count($ids);
-cli_writeln('Failed recordings to upload: ' . $count);
+$failedcount = $DB->count_records('local_stream_rec', ['status' => local_stream_help::MEETING_STATUS_INVALID]);
+$queuedcount = $DB->count_records('local_stream_rec', ['status' => local_stream_help::MEETING_STATUS_QUEUE]);
+cli_writeln('Recordings to upload: ' . $count . ' (failed ' . $failedcount . ', queued ' . $queuedcount . ')');
 
 if (!empty($options['dry-run']) || $count < 1) {
     exit(0);
@@ -90,14 +96,14 @@ foreach (array_chunk($ids, 500) as $chunk) {
             $inparams
     );
 }
-cli_writeln('Queued ' . $count . ' failed recording(s) for upload.');
+cli_writeln('Prepared ' . $count . ' recording(s) for upload.');
 
 if (!empty($options['queue-only'])) {
     cli_writeln('Upload task was not started. Cron will upload the queue.');
     exit(0);
 }
 
-cli_writeln('Running the upload task for the failed recordings...');
+cli_writeln('Running the upload task for the failed and queued recordings...');
 $task = new \local_stream\task\upload();
 $task->recordingids = array_map('intval', $ids);
 $task->execute();
