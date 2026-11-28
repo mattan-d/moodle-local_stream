@@ -459,20 +459,28 @@ if (isset($searchcount)) {
 echo $OUTPUT->paging_bar($recordingscount, $page, $perpage, $baseurl);
 
 if ($issiteadmin) {
-    $sizelinks = [];
+    $sizeoptions = [];
     foreach ($allowedperpage as $size) {
-        $sizeurl = new moodle_url($baseurl, ['perpage' => $size, 'page' => 0]);
-        $label = (string) $size;
-        if ($size === (int) $perpage) {
-            $sizelinks[] = html_writer::tag('strong', $label);
-        } else {
-            $sizelinks[] = html_writer::link($sizeurl, $label);
-        }
+        $sizeoptions[$size] = (string) $size;
     }
-    echo html_writer::div(
-            get_string('recordingsperpage', 'local_stream') . ': ' . implode(' / ', $sizelinks),
-            'local-stream-perpage mb-3'
-    );
+    echo html_writer::start_tag('form', [
+            'method' => 'get',
+            'action' => (new moodle_url('/local/stream/index.php'))->out(false),
+            'class' => 'local-stream-perpage mb-3 d-flex align-items-center',
+    ]);
+    echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'page', 'value' => 0]);
+    if ($courseid) {
+        echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'course', 'value' => $courseid]);
+    }
+    echo html_writer::label(get_string('recordingsperpage', 'local_stream'), 'local-stream-perpage', false, [
+            'class' => 'mb-0 mr-2',
+    ]);
+    echo html_writer::select($sizeoptions, 'perpage', (int) $perpage, false, [
+            'id' => 'local-stream-perpage',
+            'class' => 'form-select w-auto',
+            'onchange' => 'this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit();',
+    ]);
+    echo html_writer::end_tag('form');
 }
 
 $form->set_data((object) ['recstatus' => (int) ($meetingsfiltering['recstatus'] ?? -1)]);
