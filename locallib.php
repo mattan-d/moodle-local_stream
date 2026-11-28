@@ -1458,6 +1458,7 @@ class local_stream_help {
         $files = [];
         $response = null;
         $code = 0;
+        $updated = false;
         foreach ($this->zoom_recording_targets($meeting) as $target) {
             $url = 'meetings/' . $target . '/recordings?include_fields=download_access_token&ttl=604800';
             $result = $this->call_zoom_api($url, [], 'get', false, true, true);
@@ -1503,7 +1504,8 @@ class local_stream_help {
             $token = ($response && !empty($response->download_access_token))
                     ? (string) $response->download_access_token
                     : '';
-            if (!$unlocked && $token !== '' && strpos($url, 'access_token=') === false) {
+            // A stored Zoom CDN link expires on its own. A fresh API token is what makes the file download.
+            if ($token !== '' && strpos($url, 'access_token=') === false) {
                 $url .= (strpos($url, '?') === false ? '?' : '&') . 'access_token=' . rawurlencode($token);
             }
             $data = json_decode((string) ($record->recordingdata ?? ''));
@@ -1522,9 +1524,10 @@ class local_stream_help {
                 $DB->update_record('local_stream_rec', $update);
             }
             $lines[] = 'Download URL updated';
+            $updated = true;
         }
 
-        return ['lines' => $lines, 'files' => $files];
+        return ['lines' => $lines, 'files' => $files, 'updated' => $updated];
     }
 
     /**
@@ -1550,22 +1553,37 @@ class local_stream_help {
      * @param object $meeting
      * @param string $from Y-m-d
      * @param string $to Y-m-d
-     * @return array Trash meeting objects that belong to this meeting id or uuid
+     * @param string $recordingid Optional Zoom recording file id to match inside the trash
+     * @return array Trash meeting objects that belong to this meeting id, uuid, or file
      */
-    public function zoom_trash_files_for_meeting($meeting, string $from, string $to): array {
+    public function zoom_trash_files_for_meeting($meeting, string $from, string $to, string $recordingid = ''): array {
         $email = strtolower(trim((string) ($meeting->email ?? '')));
         if ($email === '' || $from === '' || $to === '') {
             return [];
         }
 
-        $url = 'users/' . rawurlencode($email) . '/recordings?trash=true'
-                . '&from=' . rawurlencode($from)
-                . '&to=' . rawurlencode($to)
-                . '&page_size=300';
-        $response = $this->call_zoom_api($url, [], 'get', false, true);
-        $meetings = (is_object($response) && isset($response->meetings) && is_array($response->meetings))
-                ? $response->meetings
-                : [];
+        $meetings = [];
+        $token = '';
+        for ($page = 0; $page < 5; $page++) {
+            $url = 'users/' . rawurlencode($email) . '/recordings?trash=true'
+                    . '&from=' . rawurlencode($from)
+                    . '&to=' . rawurlencode($to)
+                    . '&page_size=300';
+            if ($token !== '') {
+                $url .= '&next_page_token=' . rawurlencode($token);
+            }
+            $response = $this->call_zoom_api($url, [], 'get', false, true);
+            if (!is_object($response)) {
+                break;
+            }
+            if (!empty($response->meetings) && is_array($response->meetings)) {
+                $meetings = array_merge($meetings, $response->meetings);
+            }
+            $token = trim((string) ($response->next_page_token ?? ''));
+            if ($token === '') {
+                break;
+            }
+        }
 
         $wantedid = (string) ($meeting->id ?? '');
         $wanteduuid = (string) ($meeting->uuid ?? '');
@@ -1576,7 +1594,16 @@ class local_stream_help {
             }
             $sameid = $wantedid !== '' && (string) ($trashed->id ?? '') === $wantedid;
             $sameuuid = $wanteduuid !== '' && (string) ($trashed->uuid ?? '') === $wanteduuid;
-            if (!$sameuuid && !$sameid) {
+            $samefile = false;
+            if ($recordingid !== '' && !empty($trashed->recording_files) && is_array($trashed->recording_files)) {
+                foreach ($trashed->recording_files as $file) {
+                    if (is_object($file) && (string) ($file->id ?? '') === $recordingid) {
+                        $samefile = true;
+                        break;
+                    }
+                }
+            }
+            if (!$sameuuid && !$sameid && !$samefile) {
                 continue;
             }
             $matched[] = $trashed;
@@ -2096,7 +2123,11 @@ class local_stream_help {
 
         if ($this->config->platform == $this::PLATFORM_ZOOM) {
             $result = $this->recover_zoom_stored_recording($meeting);
-            $result['detail'] .= "\n" . $this->recording_log_download_detail($meeting);
+            if ($result['success']) {
+                $result['detail'] .= "\n" . $this->recording_log_download_detail($meeting);
+            } else {
+                $result['detail'] .= "\n" . 'Zoom did not return a recording file. The previous download link has expired.';
+            }
             $this->log_recording_action((int) $meeting->id, 'recover', $result['success'], $result['message'], $result['detail']);
             if ($result['success']) {
                 $this->requeue_recovered_recording($meeting);
@@ -2171,7 +2202,6 @@ class local_stream_help {
         $recordingid = (string) ($record->recordingid ?? '');
         $uuid = (string) ($zoommeeting->uuid ?? '');
         $meetingid = (string) ($zoommeeting->id ?? $record->meetingid ?? '');
-        $success = false;
 
         $bases = [];
         if ($uuid !== '') {
@@ -2182,9 +2212,6 @@ class local_stream_help {
         }
 
         foreach (array_unique($bases) as $base) {
-            if ($success) {
-                break;
-            }
             $urls = [];
             if ($recordingid !== '') {
                 $urls[] = $base . '/recordings/' . rawurlencode($recordingid) . '/status';
@@ -2193,26 +2220,6 @@ class local_stream_help {
             foreach ($urls as $url) {
                 $attempt = $this->zoom_recover_status($url);
                 $lines[] = $attempt['line'];
-                if ($attempt['code'] === 204) {
-                    $success = true;
-                    break;
-                }
-            }
-        }
-
-        if (!$success) {
-            [$from, $to] = $this->zoom_trash_window($record);
-            $lines[] = 'Trash search ' . ($zoommeeting->email ?? '') . ' ' . $from . ' .. ' . $to;
-            $trashed = $this->zoom_trash_files_for_meeting($zoommeeting, $from, $to);
-            $lines[] = 'Trash meetings matched: ' . count($trashed);
-            if ($trashed) {
-                $trashresult = $this->recover_zoom_trash_files($zoommeeting, $trashed);
-                foreach ($trashresult['lines'] as $line) {
-                    $lines[] = $line;
-                }
-                if (!empty($trashresult['success'])) {
-                    $success = true;
-                }
             }
         }
 
@@ -2224,18 +2231,45 @@ class local_stream_help {
         foreach ($refreshed['lines'] as $line) {
             $lines[] = $line;
         }
-        $active = $refreshed['files'];
-        $activeids = [];
-        foreach ($active as $file) {
-            if (is_object($file) && !empty($file->id)) {
-                $activeids[] = (string) $file->id;
+
+        if (empty($refreshed['updated'])) {
+            $trashed = [];
+            foreach ($this->zoom_trash_windows($record) as $window) {
+                [$from, $to] = $window;
+                $lines[] = 'Trash search ' . ($zoommeeting->email ?? '') . ' ' . $from . ' .. ' . $to;
+                $found = $this->zoom_trash_files_for_meeting($zoommeeting, $from, $to, $recordingid);
+                $lines[] = 'Trash meetings matched: ' . count($found);
+                if ($found) {
+                    $trashed = $found;
+                    break;
+                }
+            }
+            if ($trashed) {
+                $trashmeeting = $trashed[0];
+                if (!empty($trashmeeting->uuid)) {
+                    $zoommeeting->uuid = $trashmeeting->uuid;
+                }
+                if (!empty($trashmeeting->id)) {
+                    $zoommeeting->id = $trashmeeting->id;
+                }
+                $trashresult = $this->recover_zoom_trash_files($zoommeeting, $trashed);
+                foreach ($trashresult['lines'] as $line) {
+                    $lines[] = $line;
+                }
+                $unlock = $this->unlock_zoom_recording_permissions($zoommeeting);
+                foreach ($unlock['lines'] as $line) {
+                    $lines[] = $line;
+                }
+                $refreshed = $this->refresh_zoom_recording_download($record, $zoommeeting, $unlock['unlocked']);
+                foreach ($refreshed['lines'] as $line) {
+                    $lines[] = $line;
+                }
             }
         }
+
+        $active = $refreshed['files'];
         $lines[] = 'Active recording files: ' . count($active);
-        $fileisactive = $recordingid !== '' && in_array($recordingid, $activeids, true);
-        if ($fileisactive || ($recordingid === '' && $active) || $success) {
-            $success = true;
-        }
+        $success = !empty($refreshed['updated']);
 
         return [
                 'success' => $success,
@@ -2291,14 +2325,37 @@ class local_stream_help {
      * @return array{0: string, 1: string} from, to as Y-m-d
      */
     private function zoom_trash_window(stdClass $record): array {
-        $ts = strtotime((string) ($record->starttime ?? ''));
-        if (!$ts && !empty($record->timecreated)) {
-            $ts = (int) $record->timecreated;
+        $windows = $this->zoom_trash_windows($record);
+        return $windows ? $windows[0] : [date('Y-m-d', time() - DAYSECS), date('Y-m-d')];
+    }
+
+    /**
+     * Date ranges to search in the Zoom trash. Each range stays inside one month.
+     *
+     * @param stdClass $record
+     * @return array<int, array{0: string, 1: string}>
+     */
+    private function zoom_trash_windows(stdClass $record): array {
+        $windows = [];
+        $add = function ($ts) use (&$windows) {
+            $ts = (int) $ts;
+            if ($ts < 1) {
+                return;
+            }
+            $from = date('Y-m-d', $ts - DAYSECS);
+            $to = date('Y-m-d', $ts + (28 * DAYSECS));
+            $windows[$from . '|' . $to] = [$from, $to];
+        };
+
+        $add(strtotime((string) ($record->starttime ?? '')));
+        $add((int) ($record->timecreated ?? 0));
+        $blob = (string) ($record->recordingdata ?? '') . (string) ($record->meetingdata ?? '');
+        if (preg_match('/GMT(\d{4})(\d{2})(\d{2})/', $blob, $match)) {
+            $add(strtotime($match[1] . '-' . $match[2] . '-' . $match[3]));
         }
-        if (!$ts) {
-            $ts = time();
-        }
-        return [date('Y-m-d', $ts - DAYSECS), date('Y-m-d', $ts + (28 * DAYSECS))];
+        $add(time() - (20 * DAYSECS));
+
+        return array_values($windows);
     }
 
     /**
