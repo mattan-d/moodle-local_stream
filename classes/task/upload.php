@@ -39,6 +39,9 @@ require_once($CFG->dirroot . '/local/stream/locallib.php');
  */
 class upload extends \core\task\scheduled_task {
 
+    /** @var int[]|null When set, only these recording ids are uploaded. */
+    public $recordingids = null;
+
     /**
      * Return the task's name as shown in admin screens.
      *
@@ -56,8 +59,13 @@ class upload extends \core\task\scheduled_task {
 
         $help = new \local_stream_help();
         $task = new \local_stream\task\notifications();
-        $meetings =
-                $DB->get_records_list('local_stream_rec', 'status', [$help::MEETING_STATUS_PROCESS, $help::MEETING_STATUS_QUEUE]);
+        if (!empty($this->recordingids)) {
+            list($insql, $inparams) = $DB->get_in_or_equal($this->recordingids, SQL_PARAMS_NAMED);
+            $meetings = $DB->get_records_select('local_stream_rec', "id $insql", $inparams);
+        } else {
+            $meetings = $DB->get_records_list('local_stream_rec', 'status',
+                    [$help::MEETING_STATUS_PROCESS, $help::MEETING_STATUS_QUEUE]);
+        }
         if (!$meetings) {
             mtrace('Task: No meetings were found.');
             return true;

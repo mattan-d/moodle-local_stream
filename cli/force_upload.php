@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Put every recording back on the upload queue and run the upload task.
+ * Re-queue recordings whose status is failed, then upload only those recordings.
  *
  * @package    local_stream
  * @copyright  2026 mattandor <mattan@centricapp.co.il>
@@ -33,8 +33,6 @@ list($options, $unrecognized) = cli_get_params(
                 'help' => false,
                 'dry-run' => false,
                 'queue-only' => false,
-                'include-deleted' => false,
-                'skip-ready' => false,
         ],
         [
                 'h' => 'help',
@@ -48,23 +46,20 @@ if ($unrecognized) {
 }
 
 if ($options['help']) {
-    $help = "Force the Stream upload task for recordings already stored in Moodle.
+    $help = "Upload only recordings whose status is failed.
 
-Recordings are set back to the upload queue (status 0, tries 0) and the upload
-task then runs in this process. Deleted recordings stay out unless
---include-deleted is set. Ready recordings are included unless --skip-ready is set.
+Failed recordings are put back on the upload queue (status 0, tries 0).
+The upload task then runs for those recordings only.
 
 Options:
--n, --dry-run         Show how many recordings would be queued, then stop
---queue-only          Queue the recordings and leave the upload to cron
---include-deleted     Also queue recordings marked deleted
---skip-ready          Leave recordings that are already ready
--h, --help            Print out this help
+-n, --dry-run     Show how many failed recordings would be uploaded, then stop
+--queue-only      Queue the failed recordings and leave the upload to cron
+-h, --help        Print out this help
 
 Examples:
 \$ php local/stream/cli/force_upload.php --dry-run
 \$ php local/stream/cli/force_upload.php
-\$ php local/stream/cli/force_upload.php --queue-only --skip-ready
+\$ php local/stream/cli/force_upload.php --queue-only
 ";
     echo $help;
     exit(0);
@@ -75,42 +70,35 @@ global $DB;
 @set_time_limit(0);
 raise_memory_limit(MEMORY_HUGE);
 
-$select = '1=1';
-$params = [];
-if (empty($options['include-deleted'])) {
-    $select .= ' AND status <> :deleted';
-    $params['deleted'] = local_stream_help::MEETING_STATUS_DELETED;
-}
-if (!empty($options['skip-ready'])) {
-    $select .= ' AND status <> :ready';
-    $params['ready'] = local_stream_help::MEETING_STATUS_READY;
-}
+$select = 'status = :failed';
+$params = ['failed' => local_stream_help::MEETING_STATUS_INVALID];
+$ids = $DB->get_fieldset_select('local_stream_rec', 'id', $select, $params);
+$count = count($ids);
+cli_writeln('Failed recordings to upload: ' . $count);
 
-$count = $DB->count_records_select('local_stream_rec', $select, $params);
-cli_writeln('Recordings to queue: ' . $count);
-
-if (!empty($options['dry-run'])) {
+if (!empty($options['dry-run']) || $count < 1) {
     exit(0);
 }
 
-if ($count > 0) {
-    $updateparams = $params;
-    $updateparams['newstatus'] = local_stream_help::MEETING_STATUS_QUEUE;
+foreach (array_chunk($ids, 500) as $chunk) {
+    list($insql, $inparams) = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED);
+    $inparams['newstatus'] = local_stream_help::MEETING_STATUS_QUEUE;
     $DB->execute(
             "UPDATE {local_stream_rec}
                 SET status = :newstatus, tries = 0
-              WHERE $select",
-            $updateparams
+              WHERE id $insql",
+            $inparams
     );
-    cli_writeln('Queued ' . $count . ' recording(s) for upload.');
 }
+cli_writeln('Queued ' . $count . ' failed recording(s) for upload.');
 
 if (!empty($options['queue-only'])) {
     cli_writeln('Upload task was not started. Cron will upload the queue.');
     exit(0);
 }
 
-cli_writeln('Running the upload task...');
+cli_writeln('Running the upload task for the failed recordings...');
 $task = new \local_stream\task\upload();
+$task->recordingids = array_map('intval', $ids);
 $task->execute();
 cli_writeln('Upload task finished.');
