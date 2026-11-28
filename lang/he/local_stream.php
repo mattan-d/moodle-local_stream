@@ -257,6 +257,7 @@ $string['confirmrecover'] = 'לשחזר את ההקלטה משרת השיחות?
 $string['recoverfromzoom'] = 'ההקלטה #{$a} שוחזרה מזום וחזרה לתור להעלאה.';
 $string['recoverfromzoomfailed'] = 'שחזור ההקלטה #{$a} מזום נכשל. הפירוט נשמר בלוג של ההקלטה.';
 $string['nologs'] = 'אין עדיין רשומות לוג להקלטה זו.';
+$string['logstablenotready'] = 'טבלת לוג ההקלטות עדיין לא מותקנת. יש לפתוח ניהול האתר ← התראות, להריץ את שדרוג Stream, ואז לפתוח את העמוד שוב.';
 $string['logsuccess'] = 'הצליח';
 $string['logfailed'] = 'נכשל';
 $string['logmessage'] = 'הודעה';

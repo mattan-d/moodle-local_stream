@@ -736,7 +736,8 @@ class local_stream_help {
      * @return mixed Returns the decoded JSON response from the Zoom API.
      * @throws Exception If an error occurs during the API request.
      */
-    public function call_zoom_api($url, $jsondata = [], $method = 'get', $getinfo = false, $debug = false) {
+    public function call_zoom_api($url, $jsondata = [], $method = 'get', $getinfo = false, $debug = false,
+            $withinfo = false) {
 
         static $jwt;
         if (!isset($jwt)) {
@@ -764,8 +765,13 @@ class local_stream_help {
             mtrace('Error: ' . $response->message);
         }
 
+        $info = $curl->get_info();
+        if ($withinfo) {
+            return ['response' => $response, 'info' => $info];
+        }
+
         if ($getinfo) {
-            return $curl->get_info();
+            return $info;
         }
 
         return $response;
@@ -1429,9 +1435,11 @@ class local_stream_help {
      *
      * @param object $meeting Metrics meeting, used as a fallback id
      * @param array $trashmeetings Meetings returned by the Zoom trash list
-     * @return void
+     * @return array{success: bool, lines: string[]}
      */
-    public function recover_zoom_trash_files($meeting, array $trashmeetings): void {
+    public function recover_zoom_trash_files($meeting, array $trashmeetings): array {
+        $lines = [];
+        $success = false;
         foreach ($trashmeetings as $trashed) {
             if (!is_object($trashed)) {
                 continue;
@@ -1448,16 +1456,23 @@ class local_stream_help {
                     continue;
                 }
                 $url = $base . '/recordings/' . rawurlencode($recordingid) . '/status';
-                $info = $this->call_zoom_api($url, ['action' => 'recover'], 'put', true, true);
-                $code = is_array($info) ? (int) ($info['http_code'] ?? 0) : 0;
-                mtrace('Task: Recover trash file #' . $recordingid . ' HTTP ' . $code);
+                $attempt = $this->zoom_recover_status($url);
+                $lines[] = $attempt['line'];
+                mtrace('Task: Recover trash file #' . $recordingid . ' HTTP ' . $attempt['code']);
+                if ($attempt['code'] === 204) {
+                    $success = true;
+                }
             }
             if ($base !== '') {
-                $info = $this->call_zoom_api($base . '/recordings/status', ['action' => 'recover'], 'put', true, true);
-                $code = is_array($info) ? (int) ($info['http_code'] ?? 0) : 0;
-                mtrace('Task: Recover trash meeting recordings HTTP ' . $code);
+                $attempt = $this->zoom_recover_status($base . '/recordings/status');
+                $lines[] = $attempt['line'];
+                mtrace('Task: Recover trash meeting recordings HTTP ' . $attempt['code']);
+                if ($attempt['code'] === 204) {
+                    $success = true;
+                }
             }
         }
+        return ['success' => $success, 'lines' => $lines];
     }
 
     /**
@@ -1917,64 +1932,273 @@ class local_stream_help {
         global $DB;
 
         $meeting = $DB->get_record('local_stream_rec', ['id' => $id]);
-        if ($meeting) {
-
-            if (!isset($meeting->meetingdata)) {
-                return false;
-            }
-
-            if ($this->config->platform == $this::PLATFORM_WEBEX) {
-                $recover =
-                        $this->call_webex_api('recordings/' . $meeting->recordingid . '?hostEmail=' . $meeting->email, null, 'get');
-                if (isset($recover->temporaryDirectDownloadLinks)) {
-                    $meeting->recordingdata = json_encode($recover);
-                    $recover = [
-                            'http_code' => 204,
-                    ];
-                } else {
-                    $recover = [
-                            'http_code' => 404,
-                    ];
-                }
-
-            } else if ($this->config->platform == $this::PLATFORM_ZOOM) {
-                // Recover meeting recordings.
-                $recover =
-                        $this->call_zoom_api('meetings/' . $meeting->meetingid . '/recordings/status', ['action' => 'recover'],
-                                'put', true);
-            } else if ($this->config->platform == $this::PLATFORM_UNICKO) {
-                $recover = $this->call_unicko_api('meetings/' . $meeting->meeting, null, 'get');
-                if (isset($recover) && isset($recover->ext_id)) {
-                    $meeting->instanceid = $recover->ext_id;
-                }
-
-                $meeting->meetingdata = json_encode($meeting);
-                $meeting->recordingdata = json_encode($meeting);
-            }
-
-            $meeting->streamid = 0;
-            $meeting->status = 0;
-            $meeting->embedded = 0;
-            $meeting->tries = 0;
-            $DB->update_record('local_stream_rec', $meeting);
-
-            if ($meeting->course && $meeting->moduleid) {
-                $source = $DB->get_record('course_modules',
-                        ['course' => $meeting->course, 'instance' => $meeting->moduleid]);
-
-                delete_mod_from_section($source->id, $source->section);
-            }
-
-            if ($recover['http_code'] == 204) {
-                return true;
-            } else {
-                return $recover['message'];
-            }
-        } else {
+        if (!$meeting) {
             return false;
         }
 
-        return true;
+        if (!isset($meeting->meetingdata)) {
+            return false;
+        }
+
+        if ($this->config->platform == $this::PLATFORM_ZOOM) {
+            $result = $this->recover_zoom_stored_recording($meeting);
+            $this->log_recording_action((int) $meeting->id, 'recover', $result['success'], $result['message'], $result['detail']);
+            if ($result['success']) {
+                $this->requeue_recovered_recording($meeting);
+            }
+            return $result['success'];
+        }
+
+        $recover = null;
+        if ($this->config->platform == $this::PLATFORM_WEBEX) {
+            $recover =
+                    $this->call_webex_api('recordings/' . $meeting->recordingid . '?hostEmail=' . $meeting->email, null, 'get');
+            if (isset($recover->temporaryDirectDownloadLinks)) {
+                $meeting->recordingdata = json_encode($recover);
+                $recover = [
+                        'http_code' => 204,
+                ];
+            } else {
+                $recover = [
+                        'http_code' => 404,
+                ];
+            }
+
+        } else if ($this->config->platform == $this::PLATFORM_UNICKO) {
+            $recover = $this->call_unicko_api('meetings/' . $meeting->meeting, null, 'get');
+            if (isset($recover) && isset($recover->ext_id)) {
+                $meeting->instanceid = $recover->ext_id;
+            }
+
+            $meeting->meetingdata = json_encode($meeting);
+            $meeting->recordingdata = json_encode($meeting);
+        }
+
+        if (is_array($recover)) {
+            $ok = (int) ($recover['http_code'] ?? 0) === 204;
+            $detail = 'HTTP ' . ($recover['http_code'] ?? 0);
+        } else if (is_object($recover)) {
+            $ok = true;
+            $detail = 'response received';
+        } else {
+            $ok = false;
+            $detail = '';
+        }
+        $this->log_recording_action(
+                (int) $meeting->id,
+                'recover',
+                $ok,
+                $ok
+                        ? get_string('recordingcycle', 'local_stream', $meeting->id)
+                        : get_string('error', 'local_stream'),
+                $detail
+        );
+        if ($ok) {
+            $save = new stdClass();
+            $save->id = $meeting->id;
+            $save->recordingdata = $meeting->recordingdata;
+            $save->meetingdata = $meeting->meetingdata;
+            $DB->update_record('local_stream_rec', $save);
+            $this->requeue_recovered_recording($meeting);
+        }
+        return $ok;
+    }
+
+    /**
+     * Restore one stored Zoom recording, including a copy that only remains in the Zoom trash.
+     *
+     * @param stdClass $record local_stream_rec row
+     * @return array{success: bool, message: string, detail: string}
+     */
+    private function recover_zoom_stored_recording(stdClass $record): array {
+        $lines = [];
+        $zoommeeting = $this->zoom_meeting_from_record($record);
+        $recordingid = (string) ($record->recordingid ?? '');
+        $uuid = (string) ($zoommeeting->uuid ?? '');
+        $meetingid = (string) ($zoommeeting->id ?? $record->meetingid ?? '');
+        $success = false;
+
+        $bases = [];
+        if ($uuid !== '') {
+            $bases[] = 'meetings/' . $this->encode_uuid($uuid);
+        }
+        if ($meetingid !== '') {
+            $bases[] = 'meetings/' . rawurlencode($meetingid);
+        }
+
+        foreach (array_unique($bases) as $base) {
+            if ($success) {
+                break;
+            }
+            $urls = [];
+            if ($recordingid !== '') {
+                $urls[] = $base . '/recordings/' . rawurlencode($recordingid) . '/status';
+            }
+            $urls[] = $base . '/recordings/status';
+            foreach ($urls as $url) {
+                $attempt = $this->zoom_recover_status($url);
+                $lines[] = $attempt['line'];
+                if ($attempt['code'] === 204) {
+                    $success = true;
+                    break;
+                }
+            }
+        }
+
+        if (!$success) {
+            [$from, $to] = $this->zoom_trash_window($record);
+            $lines[] = 'Trash search ' . ($zoommeeting->email ?? '') . ' ' . $from . ' .. ' . $to;
+            $trashed = $this->zoom_trash_files_for_meeting($zoommeeting, $from, $to);
+            $lines[] = 'Trash meetings matched: ' . count($trashed);
+            if ($trashed) {
+                $trashresult = $this->recover_zoom_trash_files($zoommeeting, $trashed);
+                foreach ($trashresult['lines'] as $line) {
+                    $lines[] = $line;
+                }
+                if (!empty($trashresult['success'])) {
+                    $success = true;
+                }
+            }
+        }
+
+        if ($uuid !== '') {
+            $active = $this->zoom_recording_files($zoommeeting);
+            $activeids = [];
+            foreach ($active as $file) {
+                if (is_object($file) && !empty($file->id)) {
+                    $activeids[] = (string) $file->id;
+                }
+            }
+            $lines[] = 'Active recording files: ' . count($active);
+            $fileisactive = $recordingid !== '' && in_array($recordingid, $activeids, true);
+            if ($fileisactive || ($recordingid === '' && $active)) {
+                $success = true;
+            }
+        }
+
+        return [
+                'success' => $success,
+                'message' => get_string($success ? 'recoverfromzoom' : 'recoverfromzoomfailed', 'local_stream', $record->id),
+                'detail' => implode("\n", $lines),
+        ];
+    }
+
+    /**
+     * PUT a Zoom recording recover action and describe the HTTP result.
+     *
+     * @param string $url Path under the Zoom API, without the host
+     * @return array{code: int, line: string}
+     */
+    private function zoom_recover_status(string $url): array {
+        $result = $this->call_zoom_api($url, ['action' => 'recover'], 'put', false, true, true);
+        $code = (is_array($result) && isset($result['info']['http_code'])) ? (int) $result['info']['http_code'] : 0;
+        $message = '';
+        if (is_array($result) && is_object($result['response'] ?? null) && !empty($result['response']->message)) {
+            $message = (string) $result['response']->message;
+        }
+        $line = 'PUT ' . $url . ' -> HTTP ' . $code;
+        if ($message !== '') {
+            $line .= ' ' . $message;
+        }
+        return ['code' => $code, 'line' => $line];
+    }
+
+    /**
+     * Zoom meeting object stored on a local recording row.
+     *
+     * @param stdClass $record
+     * @return stdClass
+     */
+    private function zoom_meeting_from_record(stdClass $record): stdClass {
+        $meeting = json_decode((string) ($record->meetingdata ?? ''));
+        if (!is_object($meeting)) {
+            $meeting = new stdClass();
+        }
+        if (empty($meeting->email) && !empty($record->email)) {
+            $meeting->email = $record->email;
+        }
+        if (empty($meeting->id) && !empty($record->meetingid)) {
+            $meeting->id = $record->meetingid;
+        }
+        return $meeting;
+    }
+
+    /**
+     * One-month Zoom trash window around the recording start.
+     *
+     * @param stdClass $record
+     * @return array{0: string, 1: string} from, to as Y-m-d
+     */
+    private function zoom_trash_window(stdClass $record): array {
+        $ts = strtotime((string) ($record->starttime ?? ''));
+        if (!$ts && !empty($record->timecreated)) {
+            $ts = (int) $record->timecreated;
+        }
+        if (!$ts) {
+            $ts = time();
+        }
+        return [date('Y-m-d', $ts - DAYSECS), date('Y-m-d', $ts + (28 * DAYSECS))];
+    }
+
+    /**
+     * Queue a recovered recording for upload again.
+     *
+     * @param stdClass $meeting local_stream_rec row
+     * @return void
+     */
+    private function requeue_recovered_recording(stdClass $meeting): void {
+        global $DB;
+
+        $update = new stdClass();
+        $update->id = $meeting->id;
+        $update->streamid = 0;
+        $update->status = 0;
+        $update->embedded = 0;
+        $update->tries = 0;
+        if (property_exists($meeting, 'zoom_cloud_deleted')) {
+            $update->zoom_cloud_deleted = 0;
+        }
+        $DB->update_record('local_stream_rec', $update);
+
+        if (!empty($meeting->course) && !empty($meeting->moduleid)) {
+            $source = $DB->get_record('course_modules',
+                    ['course' => $meeting->course, 'instance' => $meeting->moduleid]);
+            if ($source && !empty($source->section)) {
+                delete_mod_from_section($source->id, $source->section);
+            }
+        }
+    }
+
+    /**
+     * Store one recording action so the logs page can show whether it worked.
+     *
+     * @param int $recid
+     * @param string $action
+     * @param bool $success
+     * @param string $message
+     * @param string $detail
+     * @return void
+     */
+    public function log_recording_action(int $recid, string $action, bool $success, string $message, string $detail = ''): void {
+        global $DB, $USER;
+
+        if (!$DB->get_manager()->table_exists('local_stream_action_log')) {
+            return;
+        }
+
+        $log = new stdClass();
+        $log->recid = $recid;
+        $log->userid = !empty($USER->id) ? (int) $USER->id : 0;
+        $log->action = substr($action, 0, 32);
+        $log->success = $success ? 1 : 0;
+        $log->message = $message;
+        $log->detail = $detail;
+        $log->timecreated = time();
+        try {
+            $DB->insert_record('local_stream_action_log', $log);
+        } catch (\Throwable $e) {
+            debugging('local_stream action log failed: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
     }
 
     /**
@@ -2798,11 +3022,13 @@ class local_stream_help {
                 redirect($baseurl, get_string('errordownload', 'local_stream', $id));
             }
         } else if ($action == 'recover' && $id) {
-            if ($this->recover_recording($id)) {
-                redirect($baseurl, get_string('recordingcycle', 'local_stream', $id));
+            $ok = (bool) $this->recover_recording($id);
+            if ((int) $this->config->platform === self::PLATFORM_ZOOM) {
+                $stringkey = $ok ? 'recoverfromzoom' : 'recoverfromzoomfailed';
             } else {
-                redirect($baseurl, get_string('error', 'local_stream'));
+                $stringkey = $ok ? 'recordingcycle' : 'error';
             }
+            redirect($baseurl, get_string($stringkey, 'local_stream', $id));
         }
     }
 

@@ -44,11 +44,20 @@ $PAGE->set_title($title);
 $PAGE->set_heading($title);
 $PAGE->set_pagelayout('admin');
 
-$logs = $DB->get_records('local_stream_action_log', ['recid' => $id], 'timecreated DESC, id DESC');
+$logstable = $DB->get_manager()->table_exists('local_stream_action_log');
+$logs = $logstable
+        ? $DB->get_records('local_stream_action_log', ['recid' => $id], 'timecreated DESC, id DESC')
+        : [];
 
 echo $OUTPUT->header();
 echo $OUTPUT->heading($title . ': ' . format_string($recording->topic));
 echo html_writer::div(html_writer::link(new moodle_url('/local/stream/index.php'), get_string('browselist', 'local_stream')));
+
+if (!$logstable) {
+    echo $OUTPUT->notification(get_string('logstablenotready', 'local_stream'), \core\output\notification::NOTIFY_ERROR);
+    echo $OUTPUT->footer();
+    exit;
+}
 
 if (!$logs) {
     echo $OUTPUT->notification(get_string('nologs', 'local_stream'), \core\output\notification::NOTIFY_INFO);

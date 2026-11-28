@@ -257,6 +257,7 @@ $string['confirmrecover'] = 'Restore this recording from the meeting server? On 
 $string['recoverfromzoom'] = 'Recording #{$a} was restored from Zoom and queued for upload again.';
 $string['recoverfromzoomfailed'] = 'Restoring recording #{$a} from Zoom failed. The details were saved in the recording log.';
 $string['nologs'] = 'There are no log entries for this recording yet.';
+$string['logstablenotready'] = 'The recording log table is not installed yet. Open Site administration → Notifications and run the Stream upgrade, then open this page again.';
 $string['logsuccess'] = 'Succeeded';
 $string['logfailed'] = 'Failed';
 $string['logmessage'] = 'Message';
