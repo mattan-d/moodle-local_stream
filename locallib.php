@@ -3121,49 +3121,109 @@ class local_stream_help {
     }
 
     /**
-     * SQL that limits a student to recordings of courses they are enrolled in.
+     * Courses the current user can view, including enrolment and course-level roles.
      *
-     * A recording belongs to a course when the course is stored on the row, a Zoom
-     * activity in that course uses the same meeting, a Stream activity there shows
-     * the video, or the meeting name contains that course's idnumber.
-     *
-     * @param array $params Query parameters, updated with the bound values.
-     * @return string SQL fragment beginning with AND
+     * @param int $requestedcourse Limit to this course when it is positive
+     * @return stdClass[]
      */
-    private function student_recordings_sql(array &$params): string {
+    private function courses_visible_to_user(int $requestedcourse = 0): array {
+        global $DB, $USER;
+
+        $courses = [];
+        $enrolled = enrol_get_my_courses(['id', 'idnumber', 'shortname', 'fullname']);
+        foreach ($enrolled as $course) {
+            if ((int) $course->id > 1) {
+                $courses[(int) $course->id] = $course;
+            }
+        }
+        $capable = get_user_capability_course(
+                'moodle/course:view',
+                (int) $USER->id,
+                false,
+                'idnumber, shortname, fullname'
+        );
+        if ($capable) {
+            foreach ($capable as $course) {
+                if ((int) $course->id > 1) {
+                    $courses[(int) $course->id] = $course;
+                }
+            }
+        }
+
+        if ($requestedcourse > 1) {
+            if (isset($courses[$requestedcourse])) {
+                return [$requestedcourse => $courses[$requestedcourse]];
+            }
+            $context = context_course::instance($requestedcourse, IGNORE_MISSING);
+            if ($context && has_capability('moodle/course:view', $context)) {
+                $course = $DB->get_record('course', ['id' => $requestedcourse], 'id, idnumber, shortname, fullname');
+                if ($course) {
+                    return [(int) $course->id => $course];
+                }
+            }
+            return [];
+        }
+
+        return $courses;
+    }
+
+    /**
+     * Course codes that identify a course inside a meeting name.
+     *
+     * @param stdClass $course
+     * @return string[]
+     */
+    private function course_match_codes(stdClass $course): array {
+        require_once(__DIR__ . '/classes/zoom_course_embed.php');
+        $text = trim(
+                (string) ($course->idnumber ?? '') . ' '
+                . (string) ($course->shortname ?? '') . ' '
+                . (string) ($course->fullname ?? '')
+        );
+        return \local_stream\zoom_course_embed::course_codes($text);
+    }
+
+    /**
+     * SQL matching recordings that belong to the given courses.
+     *
+     * @param stdClass[] $courses
+     * @param array $params
+     * @param string $prefix Unique parameter prefix
+     * @return string SQL expression, or 1=0 when there are no courses
+     */
+    private function courses_belong_sql(array $courses, array &$params, string $prefix): string {
         global $DB;
 
-        $requested = optional_param('course', 0, PARAM_INT);
         $courseids = [];
         $codes = [];
-        foreach (enrol_get_my_courses(['id', 'idnumber']) as $course) {
+        foreach ($courses as $course) {
             $courseid = (int) $course->id;
-            if ($courseid < 1 || ($requested > 0 && $courseid !== $requested)) {
+            if ($courseid < 1) {
                 continue;
             }
             $courseids[] = $courseid;
-            $idnumber = trim((string) ($course->idnumber ?? ''));
-            if ($idnumber !== '' && preg_match('/^[0-9]+(?:-[0-9]+)+$/', $idnumber)) {
-                $codes[$idnumber] = $idnumber;
+            foreach ($this->course_match_codes($course) as $code) {
+                $codes[$code] = $code;
             }
         }
         if (!$courseids) {
-            return ' AND 1=0';
+            return '1=0';
         }
 
         $parts = [];
-        list($coursesql, $courseparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stuc');
+        list($coursesql, $courseparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'c');
         $params = array_merge($params, $courseparams);
         $parts[] = "course $coursesql";
 
         if ($DB->get_manager()->table_exists('zoom')) {
-            list($zoomsql, $zoomparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stuz');
+            list($zoomsql, $zoomparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'z');
             $params = array_merge($params, $zoomparams);
-            $parts[] = "meetingid IN (SELECT meeting_id FROM {zoom} WHERE course $zoomsql)";
+            $meetingid = $DB->sql_cast_char2int('meeting_id');
+            $parts[] = "meetingid IN (SELECT $meetingid FROM {zoom} WHERE course $zoomsql)";
         }
 
         if ($DB->get_manager()->table_exists('stream')) {
-            list($modulesql, $moduleparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stum');
+            list($modulesql, $moduleparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'm');
             $params = array_merge($params, $moduleparams);
             $parts[] = "moduleid IN (
                 SELECT s.id
@@ -3172,7 +3232,7 @@ class local_stream_help {
                   JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
             )";
 
-            list($videosql, $videoparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stuv');
+            list($videosql, $videoparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'v');
             $params = array_merge($params, $videoparams);
             $parts[] = "(streamid > 0 AND EXISTS (
                 SELECT 1
@@ -3183,15 +3243,47 @@ class local_stream_help {
             ))";
         }
 
-        $codeindex = 0;
-        foreach ($codes as $code) {
-            $key = 'stucode' . $codeindex;
-            $codeindex++;
-            $params[$key] = '(^|[^0-9])' . preg_quote($code, '/') . '([^0-9]|$)';
-            $parts[] = 'topic ' . $DB->sql_regex(true) . ' :' . $key;
+        if ($codes) {
+            $pattern = '(^|[^0-9])(' . implode('|', array_map(function($code) {
+                return preg_quote($code, '/');
+            }, array_values($codes))) . ')([^0-9]|$)';
+            $codekey = $prefix . 'code';
+            $params[$codekey] = $pattern;
+            $parts[] = 'topic ' . $DB->sql_regex(true) . ' :' . $codekey;
         }
 
-        return ' AND (' . implode(' OR ', $parts) . ')';
+        return '(' . implode(' OR ', $parts) . ')';
+    }
+
+    /**
+     * Recordings a student or teacher is allowed to see.
+     *
+     * Teachers also see recordings whose host email is their own. A course id in
+     * the request or in $params limits the list to that course.
+     *
+     * @param array $params
+     * @return string SQL fragment beginning with AND
+     */
+    private function user_recordings_sql(array &$params): string {
+        global $DB, $USER;
+
+        $requested = 0;
+        if (!empty($params['course'])) {
+            $requested = (int) $params['course'];
+        }
+        if ($requested < 1) {
+            $requested = optional_param('course', 0, PARAM_INT);
+        }
+
+        $courses = $this->courses_visible_to_user($requested);
+        $belong = $this->courses_belong_sql($courses, $params, 'usr');
+        if ($this->has_capability_to_edit() && !empty($USER->email) && $requested < 1) {
+            $params['useremail'] = $USER->email;
+            $email = $DB->sql_equal('email', ':useremail', false, false);
+            return ' AND (' . $belong . ' OR ' . $email . ')';
+        }
+
+        return ' AND ' . $belong;
     }
 
     /**
@@ -3258,13 +3350,19 @@ class local_stream_help {
             $sql .= ' status IN (' . implode(',', $params['status']) . ')';
         }
 
-        // Students see visible recordings that belong to a course they are enrolled in.
-        if (!$this->has_capability_to_edit()) {
-            $sql .= $this->student_recordings_sql($params);
-            $params['studentvisible'] = 1;
-            $sql .= ' AND ' . $DB->sql_equal('visible', ':studentvisible', true, false);
-            $params['studentdeleted'] = self::MEETING_STATUS_DELETED;
-            $sql .= ' AND status <> :studentdeleted';
+        // Students and teachers see recordings of their courses. Site admins do too
+        // when a course is requested, including recordings matched by course code.
+        if (!is_siteadmin()) {
+            $sql .= $this->user_recordings_sql($params);
+            if (!$this->has_capability_to_edit()) {
+                $params['studentvisible'] = 1;
+                $sql .= ' AND ' . $DB->sql_equal('visible', ':studentvisible', true, false);
+                $params['studentdeleted'] = self::MEETING_STATUS_DELETED;
+                $sql .= ' AND status <> :studentdeleted';
+            }
+        } else if (!empty($params['course'])) {
+            $course = $DB->get_record('course', ['id' => (int) $params['course']], 'id, idnumber, shortname, fullname');
+            $sql .= ' AND ' . $this->courses_belong_sql($course ? [$course] : [], $params, 'adm');
         }
 
         if (isset($params['starttime']) && $params['starttime']) {
@@ -3283,8 +3381,8 @@ class local_stream_help {
             $sql .= ' AND ' . $DB->sql_like($DB->sql_cast_to_char('meetingid'), ':meetingid', false, false);
         }
 
-        if (isset($params['email']) && $params['email'] && $this->has_capability_to_edit()) {
-            $sql .= ' AND ' . $DB->sql_equal('email', ':email', true, false);
+        if (isset($params['email']) && $params['email'] && is_siteadmin()) {
+            $sql .= ' AND ' . $DB->sql_equal('email', ':email', false, false);
         }
 
         if (isset($params['visible']) && $params['visible']) {
@@ -3292,9 +3390,7 @@ class local_stream_help {
             $sql .= ' AND ' . $DB->sql_equal('visible', ':visible', true, false);
         }
 
-        if (isset($params['course']) && $params['course']) {
-            $sql .= ' AND ' . $DB->sql_equal('course', ':course', true, false);
-        }
+        unset($params['course']);
 
         if (isset($params['duration']) && $params['duration']) {
             $sql .= ' AND duration <= :duration';

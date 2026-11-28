@@ -135,6 +135,7 @@ if ($form->is_cancelled()) {
 }
 
 if ($courseid) {
+    $basefilter['course'] = $courseid;
     $meetingsfiltering['course'] = $courseid;
     $cache->set('filters', $meetingsfiltering);
 }
@@ -186,16 +187,7 @@ if (($search = $form->get_data()) && confirm_sesskey()) {
     $cache->set('filters', $meetingsfiltering);
 }
 
-if (!$issiteadmin && $help->has_capability_to_edit()) {
-    $user = $DB->get_record('user', ['id' => $USER->id]);
-    if ($user) {
-        $basefilter['email'] = $user->email;
-        $meetingsfiltering['email'] = $user->email;
-        $cache->set('filters', $meetingsfiltering);
-        $data = $help->get_meetings($basefilter, false, $page, $perpage);
-        $recordingscount = $help->get_meetings($basefilter, true);
-    }
-} else if (!$issiteadmin) {
+if (!$issiteadmin) {
     $data = $help->get_meetings($basefilter, false, $page, $perpage);
     $recordingscount = $help->get_meetings($basefilter, true);
 } else {
