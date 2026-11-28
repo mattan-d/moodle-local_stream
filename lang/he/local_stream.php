@@ -116,6 +116,7 @@ $string['recording_type'] = 'סוג הקלטה';
 $string['recordingcycle'] = 'השינויים שבוצעו בהקלטה #{$a} נשמרו בהצלחה.';
 $string['recordingdeleted'] = 'ההקלטה #{$a} נמחקה בהצלחה.';
 $string['recordings'] = 'הקלטות';
+$string['recordinglocked'] = 'נעול';
 $string['recordingshidden'] = 'ההקלטה #{$a} הוסתרה בקורס.';
 $string['recordingshow'] = 'ההקלטה #{$a} מוצגת באופן גלוי בקורס.';
 $string['recordingsperpage'] = 'מספר הקלטות לעמוד';

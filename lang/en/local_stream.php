@@ -116,6 +116,7 @@ $string['recording_type'] = 'Recording type';
 $string['recordingcycle'] = 'The recording #{$a} has been successfully completed.';
 $string['recordingdeleted'] = 'The recording #{$a} has been deleted.';
 $string['recordings'] = 'Recordings';
+$string['recordinglocked'] = 'Locked';
 $string['recordingshidden'] = 'The recording #{$a} has been hidden.';
 $string['recordingshow'] = 'The recording #{$a} has been shown.';
 $string['recordingsperpage'] = 'Recordings per page';

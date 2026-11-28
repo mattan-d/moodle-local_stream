@@ -265,6 +265,7 @@ foreach ($data as $row) {
     $recordingdata = json_decode($row['recordingdata']);
     $meetingdata = json_decode($row['meetingdata']);
 
+    $locked = $help->recording_locked_for_student($row);
     $buttons = '';
     $menuitemclass = 'dropdown-item align-items-center d-flex flex-row-reverse justify-content-end';
 
@@ -278,7 +279,7 @@ foreach ($data as $row) {
     if (is_readable($CFG->dirroot . '/mod/stream/classes/local/jwt_helper.php')) {
         $jwt = \mod_stream\local\jwt_helper::encode(get_config('stream', 'accountid'), $payload);
     }
-    if ($recordingurl) {
+    if ($recordingurl && !$locked) {
         $icon = $icons['preview'];
         $buttons .= $OUTPUT->action_icon($recordingurl, $icon, null,
                 ['class' => $menuitemclass . ' preview-mode', 'data-jwt' => $jwt], true);
@@ -337,24 +338,31 @@ foreach ($data as $row) {
     }
 
     if ($row['status'] == $help::MEETING_STATUS_INVALID) {
-        $statusicon =
-                $OUTPUT->action_icon(new moodle_url('/local/stream/meeting.php', ['id' => $row['id'], 'sesskey' => sesskey()]),
-                        $icons['warning']);
+        $statusiconname = 'warning';
     } else if ($row['status'] == $help::MEETING_STATUS_DELETED) {
-        $statusicon = $OUTPUT->action_icon(new moodle_url('/local/stream/meeting.php',
-                ['id' => $row['id'], 'sesskey' => sesskey()]), $icons['risk_dataloss']);
+        $statusiconname = 'risk_dataloss';
     } else if ($row['status'] == $help::MEETING_STATUS_READY) {
-        $statusicon = $OUTPUT->action_icon(new moodle_url('/local/stream/meeting.php',
-                ['id' => $row['id'], 'sesskey' => sesskey()]), $icons['valid']);
+        $statusiconname = 'valid';
     } else if ($row['status'] == $help::MEETING_STATUS_PROCESS || $row['status'] == $help::MEETING_STATUS_QUEUE) {
-        $statusicon = $OUTPUT->action_icon(new moodle_url('/local/stream/meeting.php',
-                ['id' => $row['id'], 'sesskey' => sesskey()]), $icons['progressbar']);
+        $statusiconname = 'progressbar';
+    } else {
+        $statusiconname = 'invalid';
+    }
+    if ($locked) {
+        $statusicon = $OUTPUT->render($icons[$statusiconname]);
     } else {
         $statusicon = $OUTPUT->action_icon(new moodle_url('/local/stream/meeting.php',
-                ['id' => $row['id'], 'sesskey' => sesskey()]), $icons['invalid']);
+                ['id' => $row['id'], 'sesskey' => sesskey()]), $icons[$statusiconname]);
     }
     $statusicon .= ' ' . s($help->recording_status_label((int) $row['status']));
 
+    if ($locked) {
+        $buttons = html_writer::span(
+                $OUTPUT->pix_icon('t/locked', get_string('recordinglocked', 'local_stream')) . ' ' .
+                get_string('recordinglocked', 'local_stream'),
+                'text-muted'
+        );
+    } else {
     $buttons = '<div class="btn-group" role="group">' .
             '<button id="btnGroupDrop" type="button" class="btn btn-secondary dropdown-toggle ' .
             'advanced-menu" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">' . get_string('choose') . '
@@ -363,6 +371,7 @@ foreach ($data as $row) {
       ' . $buttons . '
     </div>
   </div>';
+    }
 
     // Reference to zoom report.
     if ($row['participants']) {
@@ -438,6 +447,7 @@ foreach ($data as $row) {
     if ($issiteadmin) {
         array_unshift($cells, $selectbox);
     }
+    $table->rowclasses[] = $locked ? 'dimmed_text' : '';
     $table->data[] = $cells;
 }
 

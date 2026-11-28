@@ -85,10 +85,14 @@ class local_stream_meeting_form extends moodleform {
 
         $meeting = $DB->get_record('local_stream_rec', ['id' => $id]);
 
-        $recordingurl = $help->get_meeting($meeting);
-        $data->embeddingcode .= '<video controls="true" controlsList="nodownload" oncontextmenu="return false;"><source src="' .
-                $recordingurl . '">' . $recordingurl .
-                '</video>';
+        if ($help->recording_locked_for_student($meeting)) {
+            $data->embeddingcode = get_string('recordinglocked', 'local_stream');
+        } else {
+            $recordingurl = $help->get_meeting($meeting);
+            $data->embeddingcode .= '<video controls="true" controlsList="nodownload" oncontextmenu="return false;"><source src="' .
+                    $recordingurl . '">' . $recordingurl .
+                    '</video>';
+        }
 
         foreach (json_decode($data->recordingdata) as $key => $value) {
             $data->$key = $value;

@@ -647,6 +647,30 @@ class local_stream_help {
     }
 
     /**
+     * A student can see a hidden recording, but cannot open it.
+     *
+     * Hidden means the recording itself is hidden, or its activity is hidden in the course.
+     *
+     * @param array|stdClass $row
+     * @return bool
+     */
+    public function recording_locked_for_student($row): bool {
+        if ($this->has_capability_to_edit()) {
+            return false;
+        }
+        $row = (array) $row;
+        if (empty($row['visible'])) {
+            return true;
+        }
+        $moduleid = (int) ($row['moduleid'] ?? 0);
+        if ($moduleid < 1) {
+            return false;
+        }
+        $cm = get_coursemodule_from_instance('stream', $moduleid, 0, false, IGNORE_MISSING);
+        return $cm && empty($cm->visible);
+    }
+
+    /**
      * Get the meeting URL for a given recording.
      *
      * @param object $data Recording data.
@@ -3355,8 +3379,6 @@ class local_stream_help {
         if (!is_siteadmin()) {
             $sql .= $this->user_recordings_sql($params);
             if (!$this->has_capability_to_edit()) {
-                $params['studentvisible'] = 1;
-                $sql .= ' AND ' . $DB->sql_equal('visible', ':studentvisible', true, false);
                 $params['studentdeleted'] = self::MEETING_STATUS_DELETED;
                 $sql .= ' AND status <> :studentdeleted';
             }
