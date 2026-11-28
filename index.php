@@ -61,7 +61,7 @@ if ($issiteadmin) {
         $perpage = $requestedperpage;
         set_user_preference('local_stream_recordingsperpage', $perpage);
     } else {
-        $savedperpage = (int) get_user_preference('local_stream_recordingsperpage', 0);
+        $savedperpage = (int) get_user_preferences('local_stream_recordingsperpage', 0);
         if (in_array($savedperpage, $allowedperpage, true)) {
             $perpage = $savedperpage;
         } else if (!in_array($perpage, $allowedperpage, true)) {
