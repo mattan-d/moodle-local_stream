@@ -429,3 +429,251 @@ function local_stream_extend_navigation_user_settings(navigation_node $parentnod
             'local_stream_embed_preferences'
     );
 }
+
+/**
+ * Place an edited Stream video on the course page, directly under the original recording.
+ *
+ * A single-video activity gets a new activity underneath it. A playlist gets the new id
+ * inserted immediately after the original. An automatic collection is left as-is and the
+ * edited video is added as its own activity under that collection.
+ *
+ * @param int $sourceid Original video id
+ * @param int $newid Edited video id
+ * @param int $courseid Course the source video belongs to, or 0 for any course that embeds it
+ * @param string $title Activity name, already including the edited-on date
+ * @return int Number of course placements made
+ */
+function local_stream_embed_edited_video(int $sourceid, int $newid, int $courseid, string $title): int {
+    global $DB, $CFG;
+
+    if ($sourceid < 1 || $newid < 1 || $sourceid === $newid) {
+        return 0;
+    }
+
+    require_once($CFG->dirroot . '/course/lib.php');
+
+    $title = trim($title);
+    if ($title === '') {
+        $title = 'נערך בתאריך ' . userdate(time(), '%d/%m/%Y');
+    }
+    $title = shorten_text($title, 250, false);
+
+    $token = '%,' . $sourceid . ',%';
+    $sql = "SELECT *
+              FROM {stream}
+             WHERE " . $DB->sql_concat("','", 'identifier', "','") . " LIKE :token";
+    $params = ['token' => $token];
+    if ($courseid > 0) {
+        $sql .= ' AND course = :courseid';
+        $params['courseid'] = $courseid;
+    }
+    $records = $DB->get_records_sql($sql, $params);
+
+    $bycourse = [];
+    foreach ($records as $stream) {
+        $ids = array_values(array_filter(array_map('trim', explode(',', (string) $stream->identifier)), static function($id) {
+            return $id !== '' && $id !== 'auto_collection' && $id !== 'external';
+        }));
+        if (!in_array((string) $sourceid, $ids, true) || in_array((string) $newid, $ids, true)) {
+            continue;
+        }
+        $cid = (int) $stream->course;
+        $exact = count($ids) === 1;
+        if (!isset($bycourse[$cid]) || ($exact && empty($bycourse[$cid]->exact))) {
+            $stream->exact = $exact;
+            $stream->parsedids = $ids;
+            $bycourse[$cid] = $stream;
+        }
+    }
+
+    $anchors = local_stream_edited_video_anchors($sourceid, $courseid);
+    foreach ($anchors as $fallback) {
+        $cid = (int) $fallback->course;
+        if (isset($bycourse[$cid])) {
+            continue;
+        }
+        $fallback->exact = true;
+        $fallback->parsedids = [];
+        $bycourse[$cid] = $fallback;
+    }
+
+    if (!$bycourse) {
+        return 0;
+    }
+
+    $admin = get_admin();
+    if (!$admin) {
+        return 0;
+    }
+    \core\session\manager::set_user($admin);
+
+    $placed = 0;
+    foreach ($bycourse as $stream) {
+        if (!empty($stream->parsedids) && count($stream->parsedids) > 1) {
+            if (local_stream_insert_edited_into_playlist($stream, $sourceid, $newid, $title)) {
+                $placed++;
+            }
+            continue;
+        }
+        if (local_stream_add_edited_activity($stream, $newid, $title)) {
+            $placed++;
+        }
+    }
+
+    return $placed;
+}
+
+/**
+ * Activities that show this recording when it is not listed in an identifier.
+ *
+ * @param int $sourceid
+ * @param int $courseid Course filter, or 0 for every course that stores this recording
+ * @return stdClass[] Stream instances to place the edited video under, one per course
+ */
+function local_stream_edited_video_anchors(int $sourceid, int $courseid): array {
+    global $DB;
+
+    $anchors = [];
+    if (!$DB->get_manager()->table_exists('local_stream_rec')) {
+        return $anchors;
+    }
+
+    $params = ['streamid' => $sourceid];
+    $select = 'streamid = :streamid AND course > 0';
+    if ($courseid > 0) {
+        $select .= ' AND course = :courseid';
+        $params['courseid'] = $courseid;
+    }
+    $recs = $DB->get_records_select('local_stream_rec', $select, $params);
+    foreach ($recs as $rec) {
+        $cid = (int) $rec->course;
+        if (isset($anchors[$cid])) {
+            continue;
+        }
+        $moduleid = (int) ($rec->moduleid ?? 0);
+        $stream = null;
+        if ($moduleid > 0) {
+            $stream = $DB->get_record('stream', ['id' => $moduleid, 'course' => $cid]);
+        }
+        if (!$stream) {
+            $collections = $DB->get_records('stream', ['course' => $cid, 'identifier' => 'auto_collection']);
+            $stream = $collections ? reset($collections) : null;
+        }
+        if ($stream) {
+            $anchors[$cid] = $stream;
+        }
+    }
+
+    return array_values($anchors);
+}
+
+/**
+ * Insert the edited video immediately after the original inside a playlist activity.
+ *
+ * @param stdClass $stream
+ * @param int $sourceid
+ * @param int $newid
+ * @param string $title
+ * @return bool
+ */
+function local_stream_insert_edited_into_playlist(stdClass $stream, int $sourceid, int $newid, string $title): bool {
+    global $DB;
+
+    $ids = $stream->parsedids;
+    $pos = array_search((string) $sourceid, $ids, true);
+    if ($pos === false || in_array((string) $newid, $ids, true)) {
+        return false;
+    }
+    array_splice($ids, $pos + 1, 0, [(string) $newid]);
+
+    $order = json_decode($stream->video_order ?? '[]', true);
+    if (!is_array($order)) {
+        $order = [];
+    }
+    $order = array_values(array_map('strval', $order));
+    $order = array_values(array_filter($order, static function($id) use ($newid) {
+        return (string) $id !== (string) $newid;
+    }));
+    $orderpos = array_search((string) $sourceid, $order, true);
+    if ($orderpos === false) {
+        $order = $ids;
+    } else {
+        array_splice($order, $orderpos + 1, 0, [(string) $newid]);
+    }
+
+    $names = json_decode($stream->video_names ?? '{}', true);
+    if (!is_array($names)) {
+        $names = [];
+    }
+    $names[(string) $newid] = $title;
+
+    $stream->identifier = implode(',', $ids);
+    $stream->video_order = json_encode(array_values($order));
+    $stream->video_names = json_encode($names);
+    $stream->timemodified = time();
+    unset($stream->exact, $stream->parsedids);
+
+    $DB->update_record('stream', $stream);
+    rebuild_course_cache((int) $stream->course, true);
+    return true;
+}
+
+/**
+ * Create a stream activity for the edited video directly under the original activity.
+ *
+ * @param stdClass $stream Original stream instance
+ * @param int $newid
+ * @param string $title
+ * @return bool
+ */
+function local_stream_add_edited_activity(stdClass $stream, int $newid, string $title): bool {
+    global $DB;
+
+    $cm = get_coursemodule_from_instance('stream', $stream->id, $stream->course, false, IGNORE_MISSING);
+    if (!$cm) {
+        return false;
+    }
+    $idnumber = 'edited-' . $newid . '-' . $cm->id;
+    if ($DB->record_exists('course_modules', ['course' => $stream->course, 'idnumber' => $idnumber])) {
+        return false;
+    }
+
+    $section = $DB->get_record('course_sections', ['id' => $cm->section], '*', IGNORE_MISSING);
+    if (!$section) {
+        return false;
+    }
+
+    $moduleinfo = new stdClass();
+    $moduleinfo->modulename = 'stream';
+    $moduleinfo->course = (int) $stream->course;
+    $moduleinfo->section = (int) $section->section;
+    $moduleinfo->visible = (int) $cm->visible;
+    $moduleinfo->name = $title;
+    $moduleinfo->identifier = (string) $newid;
+    $moduleinfo->video_order = json_encode([(string) $newid]);
+    $moduleinfo->video_names = json_encode([(string) $newid => $title]);
+        $moduleinfo->cmidnumber = $idnumber;
+    $moduleinfo->introeditor = [
+            'text' => '',
+            'format' => FORMAT_HTML,
+    ];
+
+    $createdinfo = create_module($moduleinfo);
+    $newcmid = (int) ($createdinfo->coursemodule ?? 0);
+    if ($newcmid < 1) {
+        return false;
+    }
+
+    $section = $DB->get_record('course_sections', ['id' => $section->id], '*', MUST_EXIST);
+    $sequence = $section->sequence === null || $section->sequence === ''
+            ? []
+            : explode(',', $section->sequence);
+    $sequence = array_values(array_filter($sequence, static function($id) use ($newcmid) {
+        return (string) $id !== (string) $newcmid;
+    }));
+    $pos = array_search((string) $cm->id, $sequence, false);
+    $beforemod = ($pos !== false && isset($sequence[$pos + 1])) ? (int) $sequence[$pos + 1] : null;
+    $DB->set_field('course_sections', 'sequence', implode(',', $sequence), ['id' => $section->id]);
+    course_add_cm_to_section((int) $stream->course, $newcmid, (int) $section->section, $beforemod);
+    return true;
+}
