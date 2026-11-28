@@ -3300,7 +3300,7 @@ class local_stream_help {
      * @return void
      */
     public function hooks($baseurl) {
-        global $DB;
+        global $DB, $USER;
 
         $id = optional_param('id', 0, PARAM_INT);
         $visible = optional_param('visible', 0, PARAM_INT);
@@ -3345,26 +3345,8 @@ class local_stream_help {
                 redirect($returnurl, get_string('recoverselectednone', 'local_stream'));
             }
 
-            @set_time_limit(0);
-            raise_memory_limit(MEMORY_EXTRA);
-            $ok = 0;
-            $failed = 0;
-            foreach ($ids as $recordingid) {
-                try {
-                    if ($this->recover_recording($recordingid)) {
-                        $ok++;
-                    } else {
-                        $failed++;
-                    }
-                } catch (\Throwable $e) {
-                    $failed++;
-                    $this->log_recording_action($recordingid, 'recover', false, $e->getMessage(), '');
-                }
-            }
-            redirect($returnurl, get_string('recoverbulkresult', 'local_stream', (object) [
-                    'ok' => $ok,
-                    'failed' => $failed,
-            ]));
+            \local_stream\task\notifications::queue_recover($ids, (int) $USER->id);
+            redirect($returnurl, get_string('recoverbulkqueued', 'local_stream', count($ids)));
         }
     }
 

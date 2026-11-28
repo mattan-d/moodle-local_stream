@@ -51,6 +51,10 @@ class notifications extends \core\task\adhoc_task {
         global $DB;
 
         $data = $this->get_custom_data();
+        if (!empty($data->recoverids)) {
+            $this->recover_queued_recordings($data);
+            return true;
+        }
         $user = $DB->get_record('user', ['id' => $data->userid]);
         if ($user) {
             // Optional video link for upload notification (embed task does not pass videourl).
@@ -85,5 +89,65 @@ class notifications extends \core\task\adhoc_task {
         }
 
         return true;
+    }
+
+    /**
+     * Queue recording ids for cron. Each cron slot restores until the time limit, then queues the rest.
+     *
+     * @param int[] $ids
+     * @param int $userid User who requested the restore
+     * @return void
+     */
+    public static function queue_recover(array $ids, int $userid): void {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        if (!$ids) {
+            return;
+        }
+        $task = new self();
+        if ($userid > 0) {
+            $task->set_userid($userid);
+        }
+        $task->set_custom_data(['recoverids' => $ids]);
+        \core\task\manager::queue_adhoc_task($task);
+    }
+
+    /**
+     * Restore queued recordings without holding the browser open.
+     *
+     * @param \stdClass $data
+     * @return void
+     */
+    private function recover_queued_recordings(\stdClass $data): void {
+        $raw = $data->recoverids;
+        if (is_object($raw)) {
+            $raw = (array) $raw;
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array) $raw))));
+        if (!$ids) {
+            mtrace('Stream: restore queue is empty.');
+            return;
+        }
+
+        $help = new \local_stream_help();
+        $started = time();
+        $processed = 0;
+        mtrace('Stream: restoring ' . count($ids) . ' queued recording(s).');
+
+        foreach ($ids as $index => $recordingid) {
+            if ($processed > 0 && (time() - $started) >= 90) {
+                $remaining = array_slice($ids, $index);
+                mtrace('Stream: queued ' . count($remaining) . ' recording(s) for the next cron run.');
+                self::queue_recover($remaining, (int) $this->get_userid());
+                return;
+            }
+            try {
+                $ok = (bool) $help->recover_recording($recordingid);
+                mtrace('Stream: recording #' . $recordingid . ($ok ? ' restored.' : ' was not restored.'));
+            } catch (\Throwable $e) {
+                $help->log_recording_action($recordingid, 'recover', false, $e->getMessage(), '');
+                mtrace('Stream: recording #' . $recordingid . ' restore failed: ' . $e->getMessage());
+            }
+            $processed++;
+        }
     }
 }
