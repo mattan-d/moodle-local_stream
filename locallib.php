@@ -3161,15 +3161,23 @@ class local_stream_help {
      * @param array $params An associative array of parameters to filter meetings.
      * @param bool|int $count If true, returns the count of meetings; if false, returns meeting data.
      * @param int $page The page number for paginated results.
+     * @param int $perpage Page size. Zero uses the plugin setting.
      * @return int|array Returns the count of meetings or an array of meeting data.
      */
-    public function get_meetings($params, $count = false, $page = 0) {
+    public function get_meetings($params, $count = false, $page = 0, $perpage = 0) {
         global $DB;
 
         static $data;
 
         $sql = '';
-        $page = ($page * $this->config->recordingsperpage);
+        $perpage = (int) $perpage;
+        if ($perpage < 1) {
+            $perpage = (int) $this->config->recordingsperpage;
+        }
+        if ($perpage < 1) {
+            $perpage = 30;
+        }
+        $offset = ((int) $page) * $perpage;
         unset($params['recstatus']);
 
         if ($params['status']) {
@@ -3219,8 +3227,8 @@ class local_stream_help {
             return $DB->count_records_select('local_stream_rec', $sql, $params);;
         } else {
             if (!isset($data)) {
-                $data = $DB->get_records_select('local_stream_rec', $sql, $params, 'id DESC', '*', $page,
-                        $this->config->recordingsperpage);
+                $data = $DB->get_records_select('local_stream_rec', $sql, $params, 'id DESC', '*', $offset,
+                        $perpage);
             }
 
             return $data;
@@ -3324,6 +3332,39 @@ class local_stream_help {
                 $stringkey = $ok ? 'recordingcycle' : 'error';
             }
             redirect($baseurl, get_string($stringkey, 'local_stream', $id));
+        } else if ($action == 'recoverbulk') {
+            if (!is_siteadmin()) {
+                throw new moodle_exception('nopermissions', 'error', $baseurl,
+                        get_string('recoverselected', 'local_stream'));
+            }
+            require_sesskey();
+            $ids = optional_param_array('recordingids', [], PARAM_INT);
+            $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+            $returnurl = new moodle_url($baseurl, ['page' => optional_param('page', 0, PARAM_INT)]);
+            if (!$ids) {
+                redirect($returnurl, get_string('recoverselectednone', 'local_stream'));
+            }
+
+            @set_time_limit(0);
+            raise_memory_limit(MEMORY_EXTRA);
+            $ok = 0;
+            $failed = 0;
+            foreach ($ids as $recordingid) {
+                try {
+                    if ($this->recover_recording($recordingid)) {
+                        $ok++;
+                    } else {
+                        $failed++;
+                    }
+                } catch (\Throwable $e) {
+                    $failed++;
+                    $this->log_recording_action($recordingid, 'recover', false, $e->getMessage(), '');
+                }
+            }
+            redirect($returnurl, get_string('recoverbulkresult', 'local_stream', (object) [
+                    'ok' => $ok,
+                    'failed' => $failed,
+            ]));
         }
     }
 

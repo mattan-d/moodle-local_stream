@@ -52,6 +52,23 @@ $PAGE->set_context($context);
 require_capability('local/stream:manage', $context);
 
 $help = new local_stream_help();
+$issiteadmin = is_siteadmin();
+$allowedperpage = [50, 100, 200, 500, 750];
+$perpage = (int) $help->config->recordingsperpage;
+if ($issiteadmin) {
+    $requestedperpage = optional_param('perpage', 0, PARAM_INT);
+    if (in_array($requestedperpage, $allowedperpage, true)) {
+        $perpage = $requestedperpage;
+        set_user_preference('local_stream_recordingsperpage', $perpage);
+    } else {
+        $savedperpage = (int) get_user_preference('local_stream_recordingsperpage', 0);
+        if (in_array($savedperpage, $allowedperpage, true)) {
+            $perpage = $savedperpage;
+        } else if (!in_array($perpage, $allowedperpage, true)) {
+            $perpage = 50;
+        }
+    }
+}
 
 $cache = cache::make('local_stream', 'meetings_filtering');
 
@@ -59,17 +76,20 @@ if ($action == 'sso') {
     $help->stream_login($redirect);
 }
 
+$urlparams = [];
 if ($courseid) {
     $course = $DB->get_record('course', ['id' => $courseid]);
     if ($course) {
         $context = context_course::instance($course->id);
         $PAGE->set_course($course);
         $PAGE->set_context($context);
-        $baseurl = new moodle_url('/local/stream/index.php', ['course' => $course->id]);
+        $urlparams['course'] = $course->id;
     }
-} else {
-    $baseurl = new moodle_url('/local/stream/index.php');
 }
+if ($issiteadmin) {
+    $urlparams['perpage'] = $perpage;
+}
+$baseurl = new moodle_url('/local/stream/index.php', $urlparams);
 
 $strtitle = get_string('browselist', 'local_stream');
 $PAGE->set_url($baseurl);
@@ -166,18 +186,17 @@ if (($search = $form->get_data()) && confirm_sesskey()) {
     $cache->set('filters', $meetingsfiltering);
 }
 
-$perpage = $help->config->recordingsperpage;
-if (!is_siteadmin($USER)) {
+if (!$issiteadmin) {
     $user = $DB->get_record('user', ['id' => $USER->id]);
     if ($user) {
         $basefilter['email'] = $user->email;
         $meetingsfiltering['email'] = $user->email;
         $cache->set('filters', $meetingsfiltering);
-        $data = $help->get_meetings($basefilter, false, $page);
+        $data = $help->get_meetings($basefilter, false, $page, $perpage);
         $recordingscount = $help->get_meetings($basefilter, true);
     }
 } else {
-    $data = $help->get_meetings($meetingsfiltering, false, $page);
+    $data = $help->get_meetings($meetingsfiltering, false, $page, $perpage);
     $recordingscount = $help->get_meetings($basefilter, true);
 }
 
@@ -191,6 +210,13 @@ if ($meetingsfiltering || isset($courseid)) {
 
 // Create an HTML table with the sample data for the current page.
 $table = new html_table();
+$selectall = '';
+if ($issiteadmin) {
+    $selectall = html_writer::checkbox('selectall', 1, false, '', [
+            'id' => 'local-stream-select-all',
+            'aria-label' => get_string('selectall'),
+    ]);
+}
 if ($help->has_capability_to_edit()) {
     $table->head =
             ['#', get_string('status'), get_string('course', 'local_stream'),
@@ -214,6 +240,9 @@ if ($help->has_capability_to_edit()) {
                     get_string('duration', 'local_stream'),
                     get_string('options'),
             ];
+}
+if ($issiteadmin) {
+    array_unshift($table->head, $selectall);
 }
 
 foreach ($data as $row) {
@@ -375,8 +404,15 @@ foreach ($data as $row) {
                         fullname($usersaccount));
     }
 
+    $selectbox = '';
+    if ($issiteadmin) {
+        $selectbox = html_writer::checkbox('recordingids[]', (int) $row['id'], false, '', [
+                'aria-label' => get_string('recoverselected', 'local_stream') . ' ' . $row['id'],
+        ]);
+    }
+
     if ($help->has_capability_to_edit()) {
-        $table->data[] = [
+        $cells = [
                 $row['id'],
                 $statusicon,
                 $coursepage,
@@ -393,7 +429,7 @@ foreach ($data as $row) {
                 $buttons,
         ];
     } else {
-        $table->data[] = [
+        $cells = [
                 $row['id'],
                 $statusicon,
                 $coursepage,
@@ -404,6 +440,10 @@ foreach ($data as $row) {
                 $buttons,
         ];
     }
+    if ($issiteadmin) {
+        array_unshift($cells, $selectbox);
+    }
+    $table->data[] = $cells;
 }
 
 echo $OUTPUT->header();
@@ -416,11 +456,91 @@ if (isset($searchcount)) {
     echo $OUTPUT->heading($recordingscount . ' ' . get_string('recordings', 'local_stream'), 2);
 }
 
-$basepagingurl = ($courseid ? 'index.php?courseid=' . $courseid : 'index.php');
-echo $OUTPUT->paging_bar($recordingscount, $page, $perpage, $basepagingurl);
+echo $OUTPUT->paging_bar($recordingscount, $page, $perpage, $baseurl);
+
+if ($issiteadmin) {
+    $sizelinks = [];
+    foreach ($allowedperpage as $size) {
+        $sizeurl = new moodle_url($baseurl, ['perpage' => $size, 'page' => 0]);
+        $label = (string) $size;
+        if ($size === (int) $perpage) {
+            $sizelinks[] = html_writer::tag('strong', $label);
+        } else {
+            $sizelinks[] = html_writer::link($sizeurl, $label);
+        }
+    }
+    echo html_writer::div(
+            get_string('recordingsperpage', 'local_stream') . ': ' . implode(' / ', $sizelinks),
+            'local-stream-perpage mb-3'
+    );
+}
 
 $form->set_data((object) ['recstatus' => (int) ($meetingsfiltering['recstatus'] ?? -1)]);
 $form->display();
+
+if ($issiteadmin) {
+    $recoverbutton = html_writer::tag('button', get_string('recoverselected', 'local_stream'), [
+            'type' => 'submit',
+            'class' => 'btn btn-primary mb-3',
+    ]);
+    echo html_writer::start_tag('form', [
+            'method' => 'post',
+            'action' => $baseurl->out(false),
+            'id' => 'local-stream-bulk-recover',
+    ]);
+    echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+    echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'recoverbulk']);
+    echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'page', 'value' => $page]);
+    echo $recoverbutton;
+}
+
 echo html_writer::table($table);
-echo $OUTPUT->paging_bar($recordingscount, $page, $perpage, $basepagingurl);
+
+if ($issiteadmin) {
+    echo $recoverbutton;
+    echo html_writer::end_tag('form');
+    $bulkstrings = json_encode([
+            'title' => get_string('recoverselected', 'local_stream'),
+            'confirm' => get_string('confirmrecoverbulk', 'local_stream'),
+            'none' => get_string('recoverselectednone', 'local_stream'),
+            'yes' => get_string('actionrecover', 'local_stream'),
+    ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE);
+    $PAGE->requires->js_amd_inline("
+        require(['core/notification'], function(notification) {
+            var form = document.getElementById('local-stream-bulk-recover');
+            var strings = $bulkstrings;
+            if (!form) {
+                return;
+            }
+            var selectall = document.getElementById('local-stream-select-all');
+            if (selectall) {
+                selectall.addEventListener('change', function() {
+                    form.querySelectorAll('input[name=\"recordingids[]\"]').forEach(function(box) {
+                        box.checked = selectall.checked;
+                    });
+                });
+            }
+            form.addEventListener('submit', function(event) {
+                if (form.dataset.confirmed === '1') {
+                    return;
+                }
+                event.preventDefault();
+                var checked = form.querySelectorAll('input[name=\"recordingids[]\"]:checked');
+                if (!checked.length) {
+                    notification.alert(strings.title, strings.none);
+                    return;
+                }
+                notification.saveCancelPromise(strings.title, strings.confirm, strings.yes).then(function() {
+                    form.dataset.confirmed = '1';
+                    form.submit();
+                    return;
+                }).catch(function() {
+                    return;
+                });
+            });
+        });
+    ");
+}
+
+echo $OUTPUT->paging_bar($recordingscount, $page, $perpage, $baseurl);
 echo $OUTPUT->footer();
