@@ -363,14 +363,14 @@ foreach ($data as $row) {
                 'text-muted'
         );
     } else {
-    $buttons = '<div class="btn-group" role="group">' .
-            '<button id="btnGroupDrop" type="button" class="btn btn-secondary dropdown-toggle ' .
-            'advanced-menu" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">' . get_string('choose') . '
-    </button>
-    <div class="dropdown-menu dropdown-menu-right" aria-labelledby="btnGroupDrop">
-      ' . $buttons . '
-    </div>
-  </div>';
+        $buttons = '<div class="btn-group" role="group">' .
+                '<button id="btnGroupDrop" type="button" class="btn btn-secondary dropdown-toggle ' .
+                'advanced-menu" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">' . get_string('choose') . '
+        </button>
+        <div class="dropdown-menu dropdown-menu-right" aria-labelledby="btnGroupDrop">
+          ' . $buttons . '
+        </div>
+      </div>';
     }
 
     // Reference to zoom report.
