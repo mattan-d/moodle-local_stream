@@ -3121,6 +3121,80 @@ class local_stream_help {
     }
 
     /**
+     * SQL that limits a student to recordings of courses they are enrolled in.
+     *
+     * A recording belongs to a course when the course is stored on the row, a Zoom
+     * activity in that course uses the same meeting, a Stream activity there shows
+     * the video, or the meeting name contains that course's idnumber.
+     *
+     * @param array $params Query parameters, updated with the bound values.
+     * @return string SQL fragment beginning with AND
+     */
+    private function student_recordings_sql(array &$params): string {
+        global $DB;
+
+        $requested = optional_param('course', 0, PARAM_INT);
+        $courseids = [];
+        $codes = [];
+        foreach (enrol_get_my_courses(['id', 'idnumber']) as $course) {
+            $courseid = (int) $course->id;
+            if ($courseid < 1 || ($requested > 0 && $courseid !== $requested)) {
+                continue;
+            }
+            $courseids[] = $courseid;
+            $idnumber = trim((string) ($course->idnumber ?? ''));
+            if ($idnumber !== '' && preg_match('/^[0-9]+(?:-[0-9]+)+$/', $idnumber)) {
+                $codes[$idnumber] = $idnumber;
+            }
+        }
+        if (!$courseids) {
+            return ' AND 1=0';
+        }
+
+        $parts = [];
+        list($coursesql, $courseparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stuc');
+        $params = array_merge($params, $courseparams);
+        $parts[] = "course $coursesql";
+
+        if ($DB->get_manager()->table_exists('zoom')) {
+            list($zoomsql, $zoomparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stuz');
+            $params = array_merge($params, $zoomparams);
+            $parts[] = "meetingid IN (SELECT meeting_id FROM {zoom} WHERE course $zoomsql)";
+        }
+
+        if ($DB->get_manager()->table_exists('stream')) {
+            list($modulesql, $moduleparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stum');
+            $params = array_merge($params, $moduleparams);
+            $parts[] = "moduleid IN (
+                SELECT s.id
+                  FROM {stream} s
+                  JOIN {course_modules} cm ON cm.instance = s.id AND cm.course $modulesql
+                  JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
+            )";
+
+            list($videosql, $videoparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'stuv');
+            $params = array_merge($params, $videoparams);
+            $parts[] = "(streamid > 0 AND EXISTS (
+                SELECT 1
+                  FROM {stream} s
+                 WHERE s.course $videosql
+                   AND CONCAT(',', REPLACE(s.identifier, ' ', ''), ',')
+                       LIKE CONCAT('%,', {local_stream_rec}.streamid, ',%')
+            ))";
+        }
+
+        $codeindex = 0;
+        foreach ($codes as $code) {
+            $key = 'stucode' . $codeindex;
+            $codeindex++;
+            $params[$key] = '(^|[^0-9])' . preg_quote($code, '/') . '([^0-9]|$)';
+            $parts[] = 'topic ' . $DB->sql_regex(true) . ' :' . $key;
+        }
+
+        return ' AND (' . implode(' OR ', $parts) . ')';
+    }
+
+    /**
      * Retrieves users associated with Zoom meetings.
      *
      * @return array An array of user data or options.
@@ -3184,10 +3258,13 @@ class local_stream_help {
             $sql .= ' status IN (' . implode(',', $params['status']) . ')';
         }
 
-        // Filter for students only.
+        // Students see visible recordings that belong to a course they are enrolled in.
         if (!$this->has_capability_to_edit()) {
-            $sql .= ' AND course IN (' . implode(',', $this->get_user_my_courses()) . ')';
-            $params['visible'] = 1;
+            $sql .= $this->student_recordings_sql($params);
+            $params['studentvisible'] = 1;
+            $sql .= ' AND ' . $DB->sql_equal('visible', ':studentvisible', true, false);
+            $params['studentdeleted'] = self::MEETING_STATUS_DELETED;
+            $sql .= ' AND status <> :studentdeleted';
         }
 
         if (isset($params['starttime']) && $params['starttime']) {

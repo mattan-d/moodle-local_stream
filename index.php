@@ -186,7 +186,7 @@ if (($search = $form->get_data()) && confirm_sesskey()) {
     $cache->set('filters', $meetingsfiltering);
 }
 
-if (!$issiteadmin) {
+if (!$issiteadmin && $help->has_capability_to_edit()) {
     $user = $DB->get_record('user', ['id' => $USER->id]);
     if ($user) {
         $basefilter['email'] = $user->email;
@@ -195,6 +195,9 @@ if (!$issiteadmin) {
         $data = $help->get_meetings($basefilter, false, $page, $perpage);
         $recordingscount = $help->get_meetings($basefilter, true);
     }
+} else if (!$issiteadmin) {
+    $data = $help->get_meetings($basefilter, false, $page, $perpage);
+    $recordingscount = $help->get_meetings($basefilter, true);
 } else {
     $data = $help->get_meetings($meetingsfiltering, false, $page, $perpage);
     $recordingscount = $help->get_meetings($basefilter, true);
