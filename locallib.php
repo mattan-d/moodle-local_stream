@@ -3259,6 +3259,47 @@ class local_stream_help {
     }
 
     /**
+     * Match a course code inside a meeting name, including on SQL Server.
+     *
+     * SQL Server has no REGEXP. A non-digit is wrapped around the topic and the
+     * code is matched with LIKE, so 803591-1-2027 does not match inside a longer number.
+     *
+     * @param string[] $codes
+     * @param array $params
+     * @param string $prefix
+     * @return string
+     */
+    private function topic_codes_sql(array $codes, array &$params, string $prefix): string {
+        global $DB;
+
+        if ($DB->sql_regex_supported()) {
+            $pattern = '(^|[^0-9])(' . implode('|', array_map(function($code) {
+                return preg_quote($code, '/');
+            }, $codes)) . ')([^0-9]|$)';
+            $codekey = $prefix . 'code';
+            $params[$codekey] = $pattern;
+            return 'topic ' . $DB->sql_regex(true) . ' :' . $codekey;
+        }
+
+        $wrapped = $DB->sql_concat("'x'", 'topic', "'x'");
+        $likes = [];
+        $index = 0;
+        foreach ($codes as $code) {
+            if (!preg_match('/^[0-9]+(?:-[0-9]+)+$/', $code)) {
+                continue;
+            }
+            $key = $prefix . 'code' . $index;
+            $index++;
+            $params[$key] = '%[^0-9]' . $code . '[^0-9]%';
+            $likes[] = $wrapped . ' LIKE :' . $key;
+        }
+        if (!$likes) {
+            return '1=0';
+        }
+        return '(' . implode(' OR ', $likes) . ')';
+    }
+
+    /**
      * SQL matching recordings that belong to the given courses.
      *
      * @param stdClass[] $courses
@@ -3293,8 +3334,9 @@ class local_stream_help {
         if ($DB->get_manager()->table_exists('zoom')) {
             list($zoomsql, $zoomparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'z');
             $params = array_merge($params, $zoomparams);
-            $meetingid = $DB->sql_cast_char2int('meeting_id');
-            $parts[] = "meetingid IN (SELECT $meetingid FROM {zoom} WHERE course $zoomsql)";
+            // Compare as text. SQL Server CAST(... AS INT) overflows on an 11-digit Zoom id.
+            $meetingaschar = $DB->sql_cast_to_char('meetingid');
+            $parts[] = "$meetingaschar IN (SELECT meeting_id FROM {zoom} WHERE course $zoomsql)";
         }
 
         if ($DB->get_manager()->table_exists('stream')) {
@@ -3319,12 +3361,7 @@ class local_stream_help {
         }
 
         if ($codes) {
-            $pattern = '(^|[^0-9])(' . implode('|', array_map(function($code) {
-                return preg_quote($code, '/');
-            }, array_values($codes))) . ')([^0-9]|$)';
-            $codekey = $prefix . 'code';
-            $params[$codekey] = $pattern;
-            $parts[] = 'topic ' . $DB->sql_regex(true) . ' :' . $codekey;
+            $parts[] = $this->topic_codes_sql(array_values($codes), $params, $prefix);
         }
 
         return '(' . implode(' OR ', $parts) . ')';
