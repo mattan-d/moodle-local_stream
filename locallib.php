@@ -3302,6 +3302,10 @@ class local_stream_help {
     /**
      * SQL matching recordings that belong to the given courses.
      *
+     * A short course list is expanded into IN lists. A long list is written into
+     * a temporary table, because SQL Server cannot plan a query that repeats
+     * thousands of course ids and topic comparisons.
+     *
      * @param stdClass[] $courses
      * @param array $params
      * @param string $prefix Unique parameter prefix
@@ -3311,19 +3315,35 @@ class local_stream_help {
         global $DB;
 
         $courseids = [];
-        $codes = [];
         foreach ($courses as $course) {
             $courseid = (int) $course->id;
-            if ($courseid < 1) {
-                continue;
-            }
-            $courseids[] = $courseid;
-            foreach ($this->course_match_codes($course) as $code) {
-                $codes[$code] = $code;
+            if ($courseid > 1) {
+                $courseids[$courseid] = $courseid;
             }
         }
         if (!$courseids) {
             return '1=0';
+        }
+        $courseids = array_values($courseids);
+
+        // One IN list per clause. Stay well under SQL Server's 2100-parameter limit.
+        if (count($courseids) > 200) {
+            return $this->courses_belong_sql_large($courseids);
+        }
+
+        $codes = [];
+        if (count($courseids) <= 60) {
+            foreach ($courses as $course) {
+                if ((int) $course->id <= 1) {
+                    continue;
+                }
+                foreach ($this->course_match_codes($course) as $code) {
+                    $codes[$code] = $code;
+                }
+            }
+            if (count($codes) > 120) {
+                $codes = [];
+            }
         }
 
         $parts = [];
@@ -3331,7 +3351,9 @@ class local_stream_help {
         $params = array_merge($params, $courseparams);
         $parts[] = "course $coursesql";
 
-        if ($DB->get_manager()->table_exists('zoom')) {
+        // Zoom activities exist only when this site records with Zoom.
+        if ((int) $this->config->platform === self::PLATFORM_ZOOM
+                && $DB->get_manager()->table_exists('zoom')) {
             list($zoomsql, $zoomparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'z');
             $params = array_merge($params, $zoomparams);
             // Compare as text. SQL Server CAST(... AS INT) overflows on an 11-digit Zoom id.
@@ -3368,6 +3390,98 @@ class local_stream_help {
     }
 
     /**
+     * Same match as courses_belong_sql, for a course list too large to bind.
+     *
+     * Course ids are inserted once and every clause reads that table. Topic
+     * codes are omitted: thousands of LIKE alternatives exhaust the SQL Server
+     * query optimizer (error 8623).
+     *
+     * @param int[] $courseids
+     * @return string
+     */
+    private function courses_belong_sql_large(array $courseids): string {
+        global $DB;
+
+        $table = $this->recording_course_temp_table($courseids);
+        $coursesql = "IN (SELECT courseid FROM {{$table}})";
+        $parts = ["course $coursesql"];
+
+        if ((int) $this->config->platform === self::PLATFORM_ZOOM
+                && $DB->get_manager()->table_exists('zoom')) {
+            $meetingaschar = $DB->sql_cast_to_char('meetingid');
+            $parts[] = "$meetingaschar IN (SELECT meeting_id FROM {zoom} WHERE course $coursesql)";
+        }
+
+        if ($DB->get_manager()->table_exists('stream')) {
+            $parts[] = "moduleid IN (
+                SELECT s.id
+                  FROM {stream} s
+                  JOIN {course_modules} cm ON cm.instance = s.id AND cm.course $coursesql
+                  JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
+            )";
+            $parts[] = "(streamid > 0 AND EXISTS (
+                SELECT 1
+                  FROM {stream} s
+                 WHERE s.course $coursesql
+                   AND CONCAT(',', REPLACE(s.identifier, ' ', ''), ',')
+                       LIKE CONCAT('%,', {local_stream_rec}.streamid, ',%')
+            ))";
+        }
+
+        return '(' . implode(' OR ', $parts) . ')';
+    }
+
+    /**
+     * Temporary table of course ids shared by the count and page queries.
+     *
+     * @param int[] $courseids
+     * @return string Table name without prefix
+     */
+    private function recording_course_temp_table(array $courseids): string {
+        global $DB;
+
+        static $name = null;
+        if ($name !== null) {
+            return $name;
+        }
+
+        $name = 'stream_usercourses';
+        $dbman = $DB->get_manager();
+        $table = new \xmldb_table($name);
+        if ($dbman->table_exists($table)) {
+            $dbman->drop_table($table);
+        }
+        $table->add_field('courseid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['courseid']);
+        $dbman->create_temp_table($table);
+
+        $records = [];
+        foreach ($courseids as $courseid) {
+            $courseid = (int) $courseid;
+            if ($courseid < 1) {
+                continue;
+            }
+            $row = new \stdClass();
+            $row->courseid = $courseid;
+            $records[] = $row;
+        }
+        if ($records) {
+            $DB->insert_records($name, $records);
+        }
+
+        \core_shutdown_manager::register_function(function() use ($name) {
+            global $DB;
+            $dbman = $DB->get_manager();
+            $table = new \xmldb_table($name);
+            if ($dbman->table_exists($table)) {
+                $dbman->drop_table($table);
+            }
+        });
+
+        return $name;
+    }
+
+    /**
      * Recordings a student or teacher is allowed to see.
      *
      * Teachers also see recordings whose host email is their own. A course id in
@@ -3387,8 +3501,14 @@ class local_stream_help {
             $requested = optional_param('course', 0, PARAM_INT);
         }
 
-        $courses = $this->courses_visible_to_user($requested);
-        $belong = $this->courses_belong_sql($courses, $params, 'usr');
+        if ($requested > 1) {
+            $courses = $this->courses_visible_to_user($requested);
+            $belong = $this->courses_belong_sql($courses, $params, 'usr');
+        } else {
+            // The dashboard has no course id. Resolve visibility in SQL so a
+            // category manager does not bind every course id on the site.
+            $belong = $this->broad_courses_belong_sql($params, 'usr');
+        }
         if ($this->has_capability_to_edit() && !empty($USER->email) && $requested < 1) {
             $params['useremail'] = $USER->email;
             $email = $DB->sql_equal('email', ':useremail', false, false);
@@ -3396,6 +3516,156 @@ class local_stream_help {
         }
 
         return ' AND ' . $belong;
+    }
+
+    /**
+     * Recordings visible to the current user across every course they can view.
+     *
+     * Uses Moodle's capability SQL (a few context paths) instead of an IN list
+     * of every course. Zoom is included only when the site platform is Zoom.
+     *
+     * @param array $params
+     * @param string $prefix
+     * @return string
+     */
+    private function broad_courses_belong_sql(array &$params, string $prefix): string {
+        global $DB, $USER;
+
+        if (!class_exists(\core\access\get_user_capability_course_helper::class)) {
+            $courses = $this->courses_visible_to_user(0);
+            return $this->courses_belong_sql($courses, $params, $prefix);
+        }
+
+        list($capsql, $capparams) = \core\access\get_user_capability_course_helper::get_sql(
+                (int) $USER->id,
+                'moodle/course:view'
+        );
+        if ($capsql === false) {
+            $capsql = '';
+            $capparams = [];
+        }
+
+        // Dozens of direct course roles are still a small query. Thousands of
+        // path comparisons are not, so those users fall back to a temp table.
+        if (substr_count($capsql, '?') > 100) {
+            $courses = $this->courses_visible_to_user(0);
+            return $this->courses_belong_sql($courses, $params, $prefix);
+        }
+
+        $idsql = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'a');
+        $parts = ["course IN ($idsql)"];
+
+        if ((int) $this->config->platform === self::PLATFORM_ZOOM
+                && $DB->get_manager()->table_exists('zoom')) {
+            $zoomids = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'z');
+            $meetingaschar = $DB->sql_cast_to_char('meetingid');
+            $parts[] = "$meetingaschar IN (SELECT meeting_id FROM {zoom} WHERE course IN ($zoomids))";
+        }
+
+        if ($DB->get_manager()->table_exists('stream')) {
+            $moduleids = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'm');
+            $parts[] = "moduleid IN (
+                SELECT s.id
+                  FROM {stream} s
+                  JOIN {course_modules} cm ON cm.instance = s.id AND cm.course IN ($moduleids)
+                  JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
+            )";
+
+            $videoids = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'v');
+            $parts[] = "(streamid > 0 AND EXISTS (
+                SELECT 1
+                  FROM {stream} s
+                 WHERE s.course IN ($videoids)
+                   AND CONCAT(',', REPLACE(s.identifier, ' ', ''), ',')
+                       LIKE CONCAT('%,', {local_stream_rec}.streamid, ',%')
+            ))";
+        }
+
+        // Course-code matches in the meeting name. Only for a modest enrolment,
+        // so the dashboard of a category manager does not build thousands of LIKEs.
+        $enrolled = enrol_get_my_courses(['id', 'idnumber', 'shortname', 'fullname'], null, 61);
+        if (count($enrolled) <= 60) {
+            $codes = [];
+            foreach ($enrolled as $course) {
+                if ((int) $course->id <= 1) {
+                    continue;
+                }
+                foreach ($this->course_match_codes($course) as $code) {
+                    $codes[$code] = $code;
+                }
+            }
+            if ($codes && count($codes) <= 120) {
+                $parts[] = $this->topic_codes_sql(array_values($codes), $params, $prefix . 't');
+            }
+        }
+
+        return '(' . implode(' OR ', $parts) . ')';
+    }
+
+    /**
+     * SELECT of course ids the user can view, plus their active enrolments.
+     *
+     * @param string $capsql Capability SQL using ? placeholders and context alias x, or ''
+     * @param array $capparams Values for those placeholders
+     * @param array $params Named parameters for the outer query
+     * @param string $prefix Unique prefix
+     * @return string
+     */
+    private function visible_course_id_sql(string $capsql, array $capparams, array &$params, string $prefix): string {
+        global $USER;
+
+        $selects = [];
+        if ($capsql !== '') {
+            $named = $this->qm_to_named($capsql, $capparams, $params, $prefix . 'p');
+            $levelkey = $prefix . 'lvl';
+            $params[$levelkey] = CONTEXT_COURSE;
+            $selects[] = "SELECT c.id
+                            FROM {course} c
+                            JOIN {context} x ON x.instanceid = c.id AND x.contextlevel = :$levelkey
+                           WHERE c.id > 1 AND $named";
+        }
+
+        $useridkey = $prefix . 'uid';
+        $now1 = $prefix . 'now1';
+        $now2 = $prefix . 'now2';
+        $uestatus = $prefix . 'uest';
+        $estatus = $prefix . 'est';
+        $now = time();
+        $params[$useridkey] = (int) $USER->id;
+        $params[$now1] = $now;
+        $params[$now2] = $now;
+        $params[$uestatus] = ENROL_USER_ACTIVE;
+        $params[$estatus] = ENROL_INSTANCE_ENABLED;
+        $selects[] = "SELECT e.courseid AS id
+                        FROM {user_enrolments} ue
+                        JOIN {enrol} e ON e.id = ue.enrolid
+                        JOIN {course} c ON c.id = e.courseid AND c.visible = 1 AND c.id > 1
+                       WHERE ue.userid = :$useridkey
+                         AND ue.status = :$uestatus
+                         AND e.status = :$estatus
+                         AND ue.timestart < :$now1
+                         AND (ue.timeend = 0 OR ue.timeend > :$now2)";
+
+        return implode(' UNION ', $selects);
+    }
+
+    /**
+     * Replace ? placeholders with unique named parameters.
+     *
+     * @param string $sql
+     * @param array $qparams Positional values, in placeholder order
+     * @param array $params Named parameter array to extend
+     * @param string $prefix
+     * @return string
+     */
+    private function qm_to_named(string $sql, array $qparams, array &$params, string $prefix): string {
+        $index = 0;
+        return preg_replace_callback('/\?/', function() use (&$index, $qparams, &$params, $prefix) {
+            $key = $prefix . $index;
+            $params[$key] = $qparams[$index];
+            $index++;
+            return ':' . $key;
+        }, $sql);
     }
 
     /**

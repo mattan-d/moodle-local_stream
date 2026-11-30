@@ -357,26 +357,13 @@ function local_stream_extend_settings_navigation(settings_navigation $navigation
 
 /**
  * On quiz view / edit pages, inject a button beside core “Add question”.
+ *
+ * Moodle 4.4 and later dispatch {@see \core\hook\output\before_footer_html_generation}
+ * and skip this function when db/hooks.php registers that hook. The function stays
+ * so older Moodle versions still inject the button.
  */
 function local_stream_before_footer(): string {
-    global $PAGE;
-
-    $allowedpagetypes = ['mod-quiz-view', 'mod-quiz-edit'];
-    if (!in_array($PAGE->pagetype, $allowedpagetypes, true)) {
-        return '';
-    }
-
-    $url = local_stream_quiz_question_from_video_url();
-    if ($url === null) {
-        return '';
-    }
-
-    // js_call_amd: each array element is a separate JS argument (not one config object).
-    $PAGE->requires->js_call_amd('local_stream/quiz_view_button', 'init', [
-            $url->out(false),
-            get_string('addquestionfromrecording', 'local_stream'),
-    ]);
-
+    \local_stream\hook_callbacks::quiz_question_button();
     return '';
 }
 
