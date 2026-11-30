@@ -277,7 +277,9 @@ foreach ($data as $row) {
 
     $jwt = '';
     if (is_readable($CFG->dirroot . '/mod/stream/classes/local/jwt_helper.php')) {
-        $jwt = \mod_stream\local\jwt_helper::encode(get_config('stream', 'accountid'), $payload);
+        require_once($CFG->dirroot . '/mod/stream/lib.php');
+        $streamconn = stream_get_connection_config();
+        $jwt = \mod_stream\local\jwt_helper::encode($streamconn->accountid, $payload);
     }
     if ($recordingurl && !$locked) {
         $icon = $icons['preview'];
