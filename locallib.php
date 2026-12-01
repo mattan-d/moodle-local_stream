@@ -1432,6 +1432,33 @@ class local_stream_help {
     }
 
     /**
+     * Open a Zoom recording and store a download URL that is not blocked.
+     *
+     * Recovery already clears the passcode, sign-in requirement, and download
+     * lock. The regular upload uses the same steps so a queued file can be
+     * fetched without a separate recover action.
+     *
+     * @param stdClass $record local_stream_rec row, updated in place
+     * @return stdClass
+     */
+    public function prepare_zoom_recording_download(stdClass $record): stdClass {
+        if ((int) $this->config->platform !== self::PLATFORM_ZOOM) {
+            return $record;
+        }
+
+        $zoommeeting = $this->zoom_meeting_from_record($record);
+        $unlock = $this->unlock_zoom_recording_permissions($zoommeeting);
+        foreach ($unlock['lines'] as $line) {
+            mtrace('Task: ' . $line);
+        }
+        $refreshed = $this->refresh_zoom_recording_download($record, $zoommeeting, $unlock['unlocked']);
+        foreach ($refreshed['lines'] as $line) {
+            mtrace('Task: ' . $line);
+        }
+        return $record;
+    }
+
+    /**
      * Zoom meeting identifiers that can be used in a recordings API path.
      *
      * @param object $meeting

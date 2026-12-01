@@ -198,6 +198,15 @@ class upload extends \core\task\scheduled_task {
                 $stream['username'] = $user->username;
             }
 
+            if ($help->config->platform == $help::PLATFORM_ZOOM) {
+                $meeting = $help->prepare_zoom_recording_download($meeting);
+                $recordingdata = json_decode($meeting->recordingdata);
+                if (!is_object($recordingdata)) {
+                    mtrace('Task Error: Invalid recordingdata JSON for meeting ID #' . $meeting->id);
+                    continue;
+                }
+            }
+
             $stream['downloadurl'] = $recordingdata->download_url ?? '';
             $stream['category'] = $help->config->streamcategoryid;
             // DB columns are already JSON strings — do not json_encode again (that wraps as "\"{...}\"").
