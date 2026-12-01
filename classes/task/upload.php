@@ -111,8 +111,8 @@ class upload extends \core\task\scheduled_task {
                     if ($zoom->course && $course = get_course($zoom->course)) {
                         $stream['tags'] = $help->get_category_tree($course->category);
                         $course->page = new \moodle_url('/course/view.php', ['id' => $course->id]);
-                        $stream['description'] =
-                                '[Zoom] Meeting#' . $meeting->meetingid . "\n\n" . $course->fullname . "\n" . $course->page . "\n";
+                        $stream['description'] = '[Zoom] Meeting#' . $meeting->meetingid
+                                . ' * ' . $course->fullname . ' ' . $course->page;
                         $stream['coursename'] = $course->fullname;
                         $stream['courseid'] = $course->id;
                     }
@@ -130,8 +130,8 @@ class upload extends \core\task\scheduled_task {
                     $course = get_course($courseid);
                     $stream['tags'] = $help->get_category_tree($course->category);
                     $course->page = new \moodle_url('/course/view.php', ['id' => $course->id]);
-                    $stream['description'] =
-                            '[Teams] ' . $meeting->topic . "\n\n" . $course->fullname . "\n" . $course->page . "\n";
+                    $stream['description'] = '[Teams] ' . $meeting->topic
+                            . ' * ' . $course->fullname . ' ' . $course->page;
                     $stream['coursename'] = $course->fullname;
                     $stream['courseid'] = $course->id;
                 }
@@ -146,9 +146,8 @@ class upload extends \core\task\scheduled_task {
                         if ($course = get_course($cm->course)) {
                             $stream['tags'] = $help->get_category_tree($course->category);
                             $course->page = new \moodle_url('/course/view.php', ['id' => $course->id]);
-                            $stream['description'] =
-                                    '[Unicko] Meeting#' . $meeting->meetingid . "\n\n" . $course->fullname . "\n" . $course->page .
-                                    "\n";
+                            $stream['description'] = '[Unicko] Meeting#' . $meeting->meetingid
+                                    . ' * ' . $course->fullname . ' ' . $course->page;
                             $stream['coursename'] = $course->fullname;
                             $stream['courseid'] = $course->id;
                         }
@@ -161,7 +160,7 @@ class upload extends \core\task\scheduled_task {
                 $course = get_course((int) $meeting->course);
                 $stream['tags'] = $help->get_category_tree($course->category);
                 $course->page = new \moodle_url('/course/view.php', ['id' => $course->id]);
-                $stream['description'] = $meeting->topic . "\n\n" . $course->fullname . "\n" . $course->page . "\n";
+                $stream['description'] = $meeting->topic . ' * ' . $course->fullname . ' ' . $course->page;
                 $stream['coursename'] = $course->fullname;
                 $stream['courseid'] = $course->id;
             }
