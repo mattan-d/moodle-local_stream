@@ -3194,9 +3194,7 @@ class local_stream_help {
     }
 
     /**
-     * Get the course IDs that the current user is enrolled in.
-     *
-     * This function retrieves the course IDs for the courses in which the current user is enrolled.
+     * Course IDs where the current user is a student or teacher.
      *
      * @return array An array containing the course IDs that the current user is enrolled in.
      */
@@ -3207,14 +3205,10 @@ class local_stream_help {
         if (!isset($courseids)) {
             $courseids = [];
 
-            if ($courseid && $courseid > 0) {
-                $courseids[] = $courseid;
-            } else {
-                $courses = enrol_get_my_courses();
-                foreach ($courses as $course) {
-                    if ($course->id > 0) {
-                        $courseids[] = $course->id;
-                    }
+            $courses = $this->courses_visible_to_user($courseid > 1 ? $courseid : 0);
+            foreach ($courses as $course) {
+                if ($course->id > 1) {
+                    $courseids[] = $course->id;
                 }
             }
         }
@@ -3223,50 +3217,82 @@ class local_stream_help {
     }
 
     /**
-     * Courses the current user can view, including enrolment and course-level roles.
+     * Courses where the current user is a student or teacher.
+     *
+     * Other course roles (manager, course creator, and custom roles) do not
+     * grant access to recordings. A hidden course is included only for a
+     * teacher role. Site administrators are handled by the caller.
      *
      * @param int $requestedcourse Limit to this course when it is positive
      * @return stdClass[]
      */
     private function courses_visible_to_user(int $requestedcourse = 0): array {
+        global $DB;
+
+        $params = [];
+        $idsql = $this->participant_course_id_sql($params, 'vis');
+        $where = "c.id IN ($idsql)";
+        if ($requestedcourse > 1) {
+            $params['visreq'] = $requestedcourse;
+            $where .= ' AND c.id = :visreq';
+        }
+
+        $courses = $DB->get_records_sql(
+                "SELECT c.id, c.idnumber, c.shortname, c.fullname
+                   FROM {course} c
+                  WHERE $where",
+                $params
+        );
+
+        return $courses ?: [];
+    }
+
+    /**
+     * SELECT of course ids where the user has a student or teacher role.
+     *
+     * Matches an assignment on the course itself or on a parent category.
+     * System-level roles are ignored, so one site role cannot list every course.
+     * Each named parameter is unique because SQL Server rejects duplicates.
+     *
+     * @param array $params
+     * @param string $prefix
+     * @return string
+     */
+    private function participant_course_id_sql(array &$params, string $prefix): string {
         global $DB, $USER;
 
-        $courses = [];
-        $enrolled = enrol_get_my_courses(['id', 'idnumber', 'shortname', 'fullname']);
-        foreach ($enrolled as $course) {
-            if ((int) $course->id > 1) {
-                $courses[(int) $course->id] = $course;
-            }
-        }
-        $capable = get_user_capability_course(
-                'moodle/course:view',
-                (int) $USER->id,
-                false,
-                'idnumber, shortname, fullname'
-        );
-        if ($capable) {
-            foreach ($capable as $course) {
-                if ((int) $course->id > 1) {
-                    $courses[(int) $course->id] = $course;
-                }
-            }
-        }
+        $params[$prefix . 'uid'] = (int) $USER->id;
+        $params[$prefix . 'clvl'] = CONTEXT_COURSE;
+        $params[$prefix . 'alvl1'] = CONTEXT_COURSE;
+        $params[$prefix . 'alvl2'] = CONTEXT_COURSECAT;
+        $params[$prefix . 'rs'] = 'student';
+        $params[$prefix . 'rt'] = 'teacher';
+        $params[$prefix . 're'] = 'editingteacher';
+        $params[$prefix . 'as'] = 'student';
+        $params[$prefix . 'at'] = 'teacher';
+        $params[$prefix . 'ae'] = 'editingteacher';
+        $params[$prefix . 'ht'] = 'teacher';
+        $params[$prefix . 'he'] = 'editingteacher';
+        $params[$prefix . 'hat'] = 'teacher';
+        $params[$prefix . 'hae'] = 'editingteacher';
 
-        if ($requestedcourse > 1) {
-            if (isset($courses[$requestedcourse])) {
-                return [$requestedcourse => $courses[$requestedcourse]];
-            }
-            $context = context_course::instance($requestedcourse, IGNORE_MISSING);
-            if ($context && has_capability('moodle/course:view', $context)) {
-                $course = $DB->get_record('course', ['id' => $requestedcourse], 'id, idnumber, shortname, fullname');
-                if ($course) {
-                    return [(int) $course->id => $course];
-                }
-            }
-            return [];
-        }
+        $childpath = $DB->sql_concat('actx.path', "'/%'");
+        $role = "(r.shortname IN (:{$prefix}rs, :{$prefix}rt, :{$prefix}re)
+                  OR r.archetype IN (:{$prefix}as, :{$prefix}at, :{$prefix}ae))";
+        $hidden = "(c.visible = 1
+                    OR r.shortname IN (:{$prefix}ht, :{$prefix}he)
+                    OR r.archetype IN (:{$prefix}hat, :{$prefix}hae))";
 
-        return $courses;
+        return "SELECT c.id
+                  FROM {course} c
+                  JOIN {context} cctx ON cctx.instanceid = c.id AND cctx.contextlevel = :{$prefix}clvl
+                  JOIN {context} actx ON (actx.id = cctx.id OR cctx.path LIKE $childpath)
+                  JOIN {role_assignments} ra ON ra.contextid = actx.id AND ra.userid = :{$prefix}uid
+                  JOIN {role} r ON r.id = ra.roleid
+                 WHERE c.id > 1
+                   AND actx.contextlevel IN (:{$prefix}alvl1, :{$prefix}alvl2)
+                   AND $role
+                   AND $hidden";
     }
 
     /**
@@ -3546,51 +3572,30 @@ class local_stream_help {
     }
 
     /**
-     * Recordings visible to the current user across every course they can view.
+     * Recordings from courses where the current user is a student or teacher.
      *
-     * Uses Moodle's capability SQL (a few context paths) instead of an IN list
-     * of every course. Zoom is included only when the site platform is Zoom.
+     * The course list stays a subquery. Expanding every course id fails on SQL
+     * Server for a user who also holds a category or system role.
      *
      * @param array $params
      * @param string $prefix
      * @return string
      */
     private function broad_courses_belong_sql(array &$params, string $prefix): string {
-        global $DB, $USER;
+        global $DB;
 
-        if (!class_exists(\core\access\get_user_capability_course_helper::class)) {
-            $courses = $this->courses_visible_to_user(0);
-            return $this->courses_belong_sql($courses, $params, $prefix);
-        }
-
-        list($capsql, $capparams) = \core\access\get_user_capability_course_helper::get_sql(
-                (int) $USER->id,
-                'moodle/course:view'
-        );
-        if ($capsql === false) {
-            $capsql = '';
-            $capparams = [];
-        }
-
-        // Dozens of direct course roles are still a small query. Thousands of
-        // path comparisons are not, so those users fall back to a temp table.
-        if (substr_count($capsql, '?') > 100) {
-            $courses = $this->courses_visible_to_user(0);
-            return $this->courses_belong_sql($courses, $params, $prefix);
-        }
-
-        $idsql = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'a');
+        $idsql = $this->participant_course_id_sql($params, $prefix . 'a');
         $parts = ["course IN ($idsql)"];
 
         if ((int) $this->config->platform === self::PLATFORM_ZOOM
                 && $DB->get_manager()->table_exists('zoom')) {
-            $zoomids = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'z');
+            $zoomids = $this->participant_course_id_sql($params, $prefix . 'z');
             $meetingaschar = $DB->sql_cast_to_char('meetingid');
             $parts[] = "$meetingaschar IN (SELECT meeting_id FROM {zoom} WHERE course IN ($zoomids))";
         }
 
         if ($DB->get_manager()->table_exists('stream')) {
-            $moduleids = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'm');
+            $moduleids = $this->participant_course_id_sql($params, $prefix . 'm');
             $parts[] = "moduleid IN (
                 SELECT s.id
                   FROM {stream} s
@@ -3598,7 +3603,7 @@ class local_stream_help {
                   JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
             )";
 
-            $videoids = $this->visible_course_id_sql($capsql, $capparams, $params, $prefix . 'v');
+            $videoids = $this->participant_course_id_sql($params, $prefix . 'v');
             $parts[] = "(streamid > 0 AND EXISTS (
                 SELECT 1
                   FROM {stream} s
@@ -3608,9 +3613,17 @@ class local_stream_help {
             ))";
         }
 
-        // Course-code matches in the meeting name. Only for a modest enrolment,
-        // so the dashboard of a category manager does not build thousands of LIKEs.
-        $enrolled = enrol_get_my_courses(['id', 'idnumber', 'shortname', 'fullname'], null, 61);
+        // Course-code matches in the meeting name, only for a short course list.
+        $topicparams = [];
+        $topicsql = $this->participant_course_id_sql($topicparams, $prefix . 'tc');
+        $enrolled = $DB->get_records_sql(
+                "SELECT c.id, c.idnumber, c.shortname, c.fullname
+                   FROM {course} c
+                  WHERE c.id IN ($topicsql)",
+                $topicparams,
+                0,
+                61
+        );
         if (count($enrolled) <= 60) {
             $codes = [];
             foreach ($enrolled as $course) {
@@ -3627,72 +3640,6 @@ class local_stream_help {
         }
 
         return '(' . implode(' OR ', $parts) . ')';
-    }
-
-    /**
-     * SELECT of course ids the user can view, plus their active enrolments.
-     *
-     * @param string $capsql Capability SQL using ? placeholders and context alias x, or ''
-     * @param array $capparams Values for those placeholders
-     * @param array $params Named parameters for the outer query
-     * @param string $prefix Unique prefix
-     * @return string
-     */
-    private function visible_course_id_sql(string $capsql, array $capparams, array &$params, string $prefix): string {
-        global $USER;
-
-        $selects = [];
-        if ($capsql !== '') {
-            $named = $this->qm_to_named($capsql, $capparams, $params, $prefix . 'p');
-            $levelkey = $prefix . 'lvl';
-            $params[$levelkey] = CONTEXT_COURSE;
-            $selects[] = "SELECT c.id
-                            FROM {course} c
-                            JOIN {context} x ON x.instanceid = c.id AND x.contextlevel = :$levelkey
-                           WHERE c.id > 1 AND $named";
-        }
-
-        $useridkey = $prefix . 'uid';
-        $now1 = $prefix . 'now1';
-        $now2 = $prefix . 'now2';
-        $uestatus = $prefix . 'uest';
-        $estatus = $prefix . 'est';
-        $now = time();
-        $params[$useridkey] = (int) $USER->id;
-        $params[$now1] = $now;
-        $params[$now2] = $now;
-        $params[$uestatus] = ENROL_USER_ACTIVE;
-        $params[$estatus] = ENROL_INSTANCE_ENABLED;
-        $selects[] = "SELECT e.courseid AS id
-                        FROM {user_enrolments} ue
-                        JOIN {enrol} e ON e.id = ue.enrolid
-                        JOIN {course} c ON c.id = e.courseid AND c.visible = 1 AND c.id > 1
-                       WHERE ue.userid = :$useridkey
-                         AND ue.status = :$uestatus
-                         AND e.status = :$estatus
-                         AND ue.timestart < :$now1
-                         AND (ue.timeend = 0 OR ue.timeend > :$now2)";
-
-        return implode(' UNION ', $selects);
-    }
-
-    /**
-     * Replace ? placeholders with unique named parameters.
-     *
-     * @param string $sql
-     * @param array $qparams Positional values, in placeholder order
-     * @param array $params Named parameter array to extend
-     * @param string $prefix
-     * @return string
-     */
-    private function qm_to_named(string $sql, array $qparams, array &$params, string $prefix): string {
-        $index = 0;
-        return preg_replace_callback('/\?/', function() use (&$index, $qparams, &$params, $prefix) {
-            $key = $prefix . $index;
-            $params[$key] = $qparams[$index];
-            $index++;
-            return ':' . $key;
-        }, $sql);
     }
 
     /**
@@ -3759,8 +3706,8 @@ class local_stream_help {
             $sql .= ' status IN (' . implode(',', $params['status']) . ')';
         }
 
-        // Students and teachers see recordings of their courses. Site admins do too
-        // when a course is requested, including recordings matched by course code.
+        // Students and teachers see recordings of courses where they hold that role.
+        // Site admins do too when a course is requested, including recordings matched by course code.
         if (!is_siteadmin()) {
             $sql .= $this->user_recordings_sql($params);
             if (!$this->has_capability_to_edit()) {
@@ -3818,8 +3765,8 @@ class local_stream_help {
     /**
      * Retrieves a list of courses.
      *
-     * If the $all parameter is true and the user is an admin, all courses are retrieved.
-     * Otherwise, only the courses that the user is enrolled in are returned.
+     * Site administrators receive every course. Everyone else receives courses
+     * where they are a student or a teacher.
      * The results are cached to improve performance.
      *
      * @return array An array of course IDs and their full names.
@@ -3840,14 +3787,14 @@ class local_stream_help {
                 $this->streamcache()->set('admin_courses', $courses);
             }
         } else {
-            $cache = $this->streamcache()->get('user_courses_' . $USER->id);
+            $cache = $this->streamcache()->get('user_participant_courses_' . $USER->id);
             if ($cache) {
                 $courses = $cache;
             } else {
-                $courses = enrol_get_my_courses();
+                $courses = $this->courses_visible_to_user(0);
 
                 // Cache the fetched courses for the user.
-                $this->streamcache()->set('user_courses_' . $USER->id, $courses);
+                $this->streamcache()->set('user_participant_courses_' . $USER->id, $courses);
             }
         }
 
