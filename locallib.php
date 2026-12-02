@@ -3229,127 +3229,125 @@ class local_stream_help {
     private function courses_visible_to_user(int $requestedcourse = 0): array {
         global $DB;
 
-        $params = [];
-        $idsql = $this->participant_course_id_sql($params, 'vis');
-        $where = "c.id IN ($idsql)";
+        $ids = $this->participant_course_ids();
         if ($requestedcourse > 1) {
-            $params['visreq'] = $requestedcourse;
-            $where .= ' AND c.id = :visreq';
+            $ids = isset(array_flip($ids)[$requestedcourse]) ? [$requestedcourse] : [];
+        }
+        if (!$ids) {
+            return [];
         }
 
-        $courses = $DB->get_records_sql(
-                "SELECT c.id, c.idnumber, c.shortname, c.fullname
-                   FROM {course} c
-                  WHERE $where",
-                $params
-        );
-
+        $courses = $DB->get_records_list('course', 'id', $ids, '', 'id, idnumber, shortname, fullname');
         return $courses ?: [];
     }
 
     /**
-     * SELECT of course ids where the user has a student or teacher role.
+     * Course ids where the current user is a student or teacher.
      *
-     * Matches an assignment on the course itself or on a parent category.
-     * System-level roles are ignored, so one site role cannot list every course.
-     * Each named parameter is unique because SQL Server rejects duplicates.
+     * Starts from this user's role assignments. A category assignment adds the
+     * courses under that category only. Roles at system level are ignored.
      *
-     * @param array $params
-     * @param string $prefix
-     * @return string
+     * @return int[]
      */
-    private function participant_course_id_sql(array &$params, string $prefix): string {
+    private function participant_course_ids(): array {
+        static $ids = null;
+        if ($ids !== null) {
+            return $ids;
+        }
+
         global $DB, $USER;
 
-        $params[$prefix . 'uid'] = (int) $USER->id;
-        $params[$prefix . 'clvl'] = CONTEXT_COURSE;
-        $params[$prefix . 'alvl1'] = CONTEXT_COURSE;
-        $params[$prefix . 'alvl2'] = CONTEXT_COURSECAT;
-        $params[$prefix . 'rs'] = 'student';
-        $params[$prefix . 'rt'] = 'teacher';
-        $params[$prefix . 're'] = 'editingteacher';
-        $params[$prefix . 'as'] = 'student';
-        $params[$prefix . 'at'] = 'teacher';
-        $params[$prefix . 'ae'] = 'editingteacher';
-        $params[$prefix . 'ht'] = 'teacher';
-        $params[$prefix . 'he'] = 'editingteacher';
-        $params[$prefix . 'hat'] = 'teacher';
-        $params[$prefix . 'hae'] = 'editingteacher';
-
-        $childpath = $DB->sql_concat('actx.path', "'/%'");
-        $role = "(r.shortname IN (:{$prefix}rs, :{$prefix}rt, :{$prefix}re)
-                  OR r.archetype IN (:{$prefix}as, :{$prefix}at, :{$prefix}ae))";
-        $hidden = "(c.visible = 1
-                    OR r.shortname IN (:{$prefix}ht, :{$prefix}he)
-                    OR r.archetype IN (:{$prefix}hat, :{$prefix}hae))";
-
-        return "SELECT c.id
-                  FROM {course} c
-                  JOIN {context} cctx ON cctx.instanceid = c.id AND cctx.contextlevel = :{$prefix}clvl
-                  JOIN {context} actx ON (actx.id = cctx.id OR cctx.path LIKE $childpath)
-                  JOIN {role_assignments} ra ON ra.contextid = actx.id AND ra.userid = :{$prefix}uid
-                  JOIN {role} r ON r.id = ra.roleid
-                 WHERE c.id > 1
-                   AND actx.contextlevel IN (:{$prefix}alvl1, :{$prefix}alvl2)
-                   AND $role
-                   AND $hidden";
-    }
-
-    /**
-     * Course codes that identify a course inside a meeting name.
-     *
-     * @param stdClass $course
-     * @return string[]
-     */
-    private function course_match_codes(stdClass $course): array {
-        require_once(__DIR__ . '/classes/zoom_course_embed.php');
-        $text = trim(
-                (string) ($course->idnumber ?? '') . ' '
-                . (string) ($course->shortname ?? '') . ' '
-                . (string) ($course->fullname ?? '')
+        $roleids = $DB->get_fieldset_sql(
+                "SELECT id
+                   FROM {role}
+                  WHERE shortname IN ('student', 'teacher', 'editingteacher')
+                     OR archetype IN ('student', 'teacher', 'editingteacher')"
         );
-        return \local_stream\zoom_course_embed::course_codes($text);
-    }
-
-    /**
-     * Match a course code inside a meeting name, including on SQL Server.
-     *
-     * SQL Server has no REGEXP. A non-digit is wrapped around the topic and the
-     * code is matched with LIKE, so 803591-1-2027 does not match inside a longer number.
-     *
-     * @param string[] $codes
-     * @param array $params
-     * @param string $prefix
-     * @return string
-     */
-    private function topic_codes_sql(array $codes, array &$params, string $prefix): string {
-        global $DB;
-
-        if ($DB->sql_regex_supported()) {
-            $pattern = '(^|[^0-9])(' . implode('|', array_map(function($code) {
-                return preg_quote($code, '/');
-            }, $codes)) . ')([^0-9]|$)';
-            $codekey = $prefix . 'code';
-            $params[$codekey] = $pattern;
-            return 'topic ' . $DB->sql_regex(true) . ' :' . $codekey;
+        $roleids = array_map('intval', $roleids ?: []);
+        if (!$roleids) {
+            $ids = [];
+            return $ids;
         }
 
-        $wrapped = $DB->sql_concat("'x'", 'topic', "'x'");
-        $likes = [];
-        $index = 0;
-        foreach ($codes as $code) {
-            if (!preg_match('/^[0-9]+(?:-[0-9]+)+$/', $code)) {
-                continue;
+        list($rolesql, $params) = $DB->get_in_or_equal($roleids, SQL_PARAMS_NAMED, 'pr');
+        $params['puid'] = (int) $USER->id;
+        $params['pcourse'] = CONTEXT_COURSE;
+        $params['pcat'] = CONTEXT_COURSECAT;
+        $assignments = $DB->get_records_sql(
+                "SELECT ra.id, ctx.contextlevel, ctx.instanceid, ctx.path, r.shortname, r.archetype
+                   FROM {role_assignments} ra
+                   JOIN {context} ctx ON ctx.id = ra.contextid
+                   JOIN {role} r ON r.id = ra.roleid
+                  WHERE ra.userid = :puid
+                    AND ra.roleid $rolesql
+                    AND ctx.contextlevel IN (:pcourse, :pcat)",
+                $params
+        );
+
+        $direct = [];
+        $categories = [];
+        foreach ($assignments as $assignment) {
+            $teacher = in_array($assignment->shortname, ['teacher', 'editingteacher'], true)
+                    || in_array($assignment->archetype, ['teacher', 'editingteacher'], true);
+            if ((int) $assignment->contextlevel === CONTEXT_COURSE) {
+                $courseid = (int) $assignment->instanceid;
+                $direct[$courseid] = !empty($direct[$courseid]) || $teacher;
+            } else if ((string) $assignment->path !== '') {
+                $categories[$assignment->path] = !empty($categories[$assignment->path]) || $teacher;
             }
-            $key = $prefix . 'code' . $index;
-            $index++;
-            $params[$key] = '%[^0-9]' . $code . '[^0-9]%';
-            $likes[] = $wrapped . ' LIKE :' . $key;
         }
-        if (!$likes) {
-            return '1=0';
+
+        $found = [];
+        if ($direct) {
+            $courses = $DB->get_records_list('course', 'id', array_keys($direct), '', 'id, visible');
+            foreach ($courses as $course) {
+                $courseid = (int) $course->id;
+                if ($courseid > 1 && (!empty($course->visible) || !empty($direct[$courseid]))) {
+                    $found[$courseid] = $courseid;
+                }
+            }
         }
-        return '(' . implode(' OR ', $likes) . ')';
+
+        if ($categories) {
+            $likes = [];
+            $likeparams = ['catcourse' => CONTEXT_COURSE];
+            $index = 0;
+            foreach ($categories as $path => $teacher) {
+                $key = 'cpath' . $index;
+                $index++;
+                $likeparams[$key] = $DB->sql_like_escape($path) . '/%';
+                $likes[] = $DB->sql_like('cctx.path', ':' . $key, false);
+            }
+            $rows = $DB->get_records_sql(
+                    "SELECT c.id, c.visible, cctx.path
+                       FROM {course} c
+                       JOIN {context} cctx ON cctx.instanceid = c.id AND cctx.contextlevel = :catcourse
+                      WHERE c.id > 1 AND (" . implode(' OR ', $likes) . ")",
+                    $likeparams
+            );
+            foreach ($rows as $course) {
+                $courseid = (int) $course->id;
+                if ($courseid <= 1) {
+                    continue;
+                }
+                if (empty($course->visible)) {
+                    $allowhidden = false;
+                    foreach ($categories as $path => $teacher) {
+                        if ($teacher && strpos((string) $course->path, $path . '/') === 0) {
+                            $allowhidden = true;
+                            break;
+                        }
+                    }
+                    if (!$allowhidden) {
+                        continue;
+                    }
+                }
+                $found[$courseid] = $courseid;
+            }
+        }
+
+        $ids = array_values($found);
+        return $ids;
     }
 
     /**
@@ -3384,21 +3382,6 @@ class local_stream_help {
             return $this->courses_belong_sql_large($courseids);
         }
 
-        $codes = [];
-        if (count($courseids) <= 60) {
-            foreach ($courses as $course) {
-                if ((int) $course->id <= 1) {
-                    continue;
-                }
-                foreach ($this->course_match_codes($course) as $code) {
-                    $codes[$code] = $code;
-                }
-            }
-            if (count($codes) > 120) {
-                $codes = [];
-            }
-        }
-
         $parts = [];
         list($coursesql, $courseparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'c');
         $params = array_merge($params, $courseparams);
@@ -3423,20 +3406,6 @@ class local_stream_help {
                   JOIN {course_modules} cm ON cm.instance = s.id AND cm.course $modulesql
                   JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
             )";
-
-            list($videosql, $videoparams) = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, $prefix . 'v');
-            $params = array_merge($params, $videoparams);
-            $parts[] = "(streamid > 0 AND EXISTS (
-                SELECT 1
-                  FROM {stream} s
-                 WHERE s.course $videosql
-                   AND CONCAT(',', REPLACE(s.identifier, ' ', ''), ',')
-                       LIKE CONCAT('%,', {local_stream_rec}.streamid, ',%')
-            ))";
-        }
-
-        if ($codes) {
-            $parts[] = $this->topic_codes_sql(array_values($codes), $params, $prefix);
         }
 
         return '(' . implode(' OR ', $parts) . ')';
@@ -3445,9 +3414,9 @@ class local_stream_help {
     /**
      * Same match as courses_belong_sql, for a course list too large to bind.
      *
-     * Course ids are inserted once and every clause reads that table. Topic
-     * codes are omitted: thousands of LIKE alternatives exhaust the SQL Server
-     * query optimizer (error 8623).
+     * Course ids are inserted once and every clause reads that table. Text
+     * searches against the recording topic are omitted so SQL Server can use
+     * the course and module indexes instead of scanning every recording.
      *
      * @param int[] $courseids
      * @return string
@@ -3472,13 +3441,6 @@ class local_stream_help {
                   JOIN {course_modules} cm ON cm.instance = s.id AND cm.course $coursesql
                   JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
             )";
-            $parts[] = "(streamid > 0 AND EXISTS (
-                SELECT 1
-                  FROM {stream} s
-                 WHERE s.course $coursesql
-                   AND CONCAT(',', REPLACE(s.identifier, ' ', ''), ',')
-                       LIKE CONCAT('%,', {local_stream_rec}.streamid, ',%')
-            ))";
         }
 
         return '(' . implode(' OR ', $parts) . ')';
@@ -3558,8 +3520,8 @@ class local_stream_help {
             $courses = $this->courses_visible_to_user($requested);
             $belong = $this->courses_belong_sql($courses, $params, 'usr');
         } else {
-            // The dashboard has no course id. Resolve visibility in SQL so a
-            // category manager does not bind every course id on the site.
+            // The dashboard has no course id. Course ids are resolved once from
+            // this user's student and teacher assignments.
             $belong = $this->broad_courses_belong_sql($params, 'usr');
         }
         if ($this->has_capability_to_edit() && !empty($USER->email) && $requested < 1) {
@@ -3574,72 +3536,24 @@ class local_stream_help {
     /**
      * Recordings from courses where the current user is a student or teacher.
      *
-     * The course list stays a subquery. Expanding every course id fails on SQL
-     * Server for a user who also holds a category or system role.
-     *
      * @param array $params
      * @param string $prefix
      * @return string
      */
     private function broad_courses_belong_sql(array &$params, string $prefix): string {
-        global $DB;
-
-        $idsql = $this->participant_course_id_sql($params, $prefix . 'a');
-        $parts = ["course IN ($idsql)"];
-
-        if ((int) $this->config->platform === self::PLATFORM_ZOOM
-                && $DB->get_manager()->table_exists('zoom')) {
-            $zoomids = $this->participant_course_id_sql($params, $prefix . 'z');
-            $meetingaschar = $DB->sql_cast_to_char('meetingid');
-            $parts[] = "$meetingaschar IN (SELECT meeting_id FROM {zoom} WHERE course IN ($zoomids))";
+        $courseids = $this->participant_course_ids();
+        if (!$courseids) {
+            return '1=0';
         }
 
-        if ($DB->get_manager()->table_exists('stream')) {
-            $moduleids = $this->participant_course_id_sql($params, $prefix . 'm');
-            $parts[] = "moduleid IN (
-                SELECT s.id
-                  FROM {stream} s
-                  JOIN {course_modules} cm ON cm.instance = s.id AND cm.course IN ($moduleids)
-                  JOIN {modules} m ON m.id = cm.module AND m.name = 'stream'
-            )";
-
-            $videoids = $this->participant_course_id_sql($params, $prefix . 'v');
-            $parts[] = "(streamid > 0 AND EXISTS (
-                SELECT 1
-                  FROM {stream} s
-                 WHERE s.course IN ($videoids)
-                   AND CONCAT(',', REPLACE(s.identifier, ' ', ''), ',')
-                       LIKE CONCAT('%,', {local_stream_rec}.streamid, ',%')
-            ))";
+        $courses = [];
+        foreach ($courseids as $courseid) {
+            $course = new stdClass();
+            $course->id = $courseid;
+            $courses[] = $course;
         }
 
-        // Course-code matches in the meeting name, only for a short course list.
-        $topicparams = [];
-        $topicsql = $this->participant_course_id_sql($topicparams, $prefix . 'tc');
-        $enrolled = $DB->get_records_sql(
-                "SELECT c.id, c.idnumber, c.shortname, c.fullname
-                   FROM {course} c
-                  WHERE c.id IN ($topicsql)",
-                $topicparams,
-                0,
-                61
-        );
-        if (count($enrolled) <= 60) {
-            $codes = [];
-            foreach ($enrolled as $course) {
-                if ((int) $course->id <= 1) {
-                    continue;
-                }
-                foreach ($this->course_match_codes($course) as $code) {
-                    $codes[$code] = $code;
-                }
-            }
-            if ($codes && count($codes) <= 120) {
-                $parts[] = $this->topic_codes_sql(array_values($codes), $params, $prefix . 't');
-            }
-        }
-
-        return '(' . implode(' OR ', $parts) . ')';
+        return $this->courses_belong_sql($courses, $params, $prefix);
     }
 
     /**

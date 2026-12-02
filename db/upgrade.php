@@ -143,5 +143,21 @@ function xmldb_local_stream_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026112801, 'local', 'stream');
     }
 
+    if ($oldversion < 2026120201) {
+        $table = new xmldb_table('local_stream_rec');
+        $indexes = [
+                new xmldb_index('course', XMLDB_INDEX_NOTUNIQUE, ['course']),
+                new xmldb_index('moduleid', XMLDB_INDEX_NOTUNIQUE, ['moduleid']),
+                new xmldb_index('email', XMLDB_INDEX_NOTUNIQUE, ['email']),
+        ];
+        foreach ($indexes as $index) {
+            if (!$dbman->index_exists($table, $index)) {
+                $dbman->add_index($table, $index);
+            }
+        }
+
+        upgrade_plugin_savepoint(true, 2026120201, 'local', 'stream');
+    }
+
     return true;
 }
