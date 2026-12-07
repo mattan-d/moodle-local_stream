@@ -17,9 +17,10 @@
 /**
  * Match a recording name to a course section.
  *
- * Teams file names are expected to start with "קורס {id}, {section}, ...".
- * When the comma after the section name is missing, the longest section name
- * that is still a prefix of the file name is used.
+ * Teams file names are expected to start with "קורס {id}, {section}, {meeting}".
+ * When the comma after the section name is missing, the section is the part of
+ * the file name up to "הקלטות", matched against the course sections. A missing
+ * י (פזיולוגיה / פיזיולוגיה) still matches.
  *
  * @package    local_stream
  * @copyright  2026 mattandor <mattan@centricapp.co.il>
@@ -59,37 +60,115 @@ class recording_sections {
      * @return string
      */
     public static function match(int $courseid, string $topic, array $sectionnames): string {
-        $rest = self::normalize($topic);
-        $rest = preg_replace('/\.(mp4|mov|webm|mkv|m4v)$/iu', '', $rest);
-        $prefix = '/^קורס\s+' . $courseid . '\s*,\s*/u';
-        if (preg_match($prefix, $rest)) {
-            $rest = (string) preg_replace($prefix, '', $rest, 1);
-        }
-        $rest = self::normalize($rest);
+        $rest = self::remainder($courseid, $topic);
         if ($rest === '') {
             return '';
         }
 
+        $exact = self::longest_prefix($rest, $sectionnames, false);
+        if ($exact !== '') {
+            return $exact;
+        }
+
+        // "קורס 764, אנטומיה ופזיולוגיה הקלטות דר' ..." has no comma after the
+        // section. The section title runs through the word הקלטות.
+        if (preg_match('/^(.*?הקלטות)/u', $rest, $matches)) {
+            $bytitle = self::closest_title($matches[1], $sectionnames);
+            if ($bytitle !== '') {
+                return $bytitle;
+            }
+        }
+
+        return self::longest_prefix($rest, $sectionnames, true);
+    }
+
+    /**
+     * Text after "קורס {id}", with or without the comma that should follow the id.
+     *
+     * @param int $courseid
+     * @param string $topic
+     * @return string
+     */
+    private static function remainder(int $courseid, string $topic): string {
+        $rest = self::normalize($topic);
+        $rest = (string) preg_replace('/\.(mp4|mov|webm|mkv|m4v)$/iu', '', $rest);
+        $prefix = '/^קורס\s+' . $courseid . '\s*,?\s*/u';
+        if (preg_match($prefix, $rest)) {
+            $rest = (string) preg_replace($prefix, '', $rest, 1);
+        }
+        return self::normalize($rest);
+    }
+
+    /**
+     * Longest section name that the file name still starts with.
+     *
+     * @param string $rest
+     * @param string[] $sectionnames
+     * @param bool $folded Ignore י and spaces, for פזיולוגיה / פיזיולוגיה.
+     * @return string
+     */
+    private static function longest_prefix(string $rest, array $sectionnames, bool $folded): string {
+        $haystack = $folded ? self::fold($rest) : $rest;
         $best = '';
         $bestlen = 0;
         foreach ($sectionnames as $original) {
             $original = trim((string) $original);
             $name = self::normalize($original);
-            $length = mb_strlen($name);
-            if ($length < 2 || $length <= $bestlen || $length > mb_strlen($rest)) {
+            $needle = $folded ? self::fold($name) : $name;
+            $length = mb_strlen($needle);
+            $minimum = $folded ? 8 : 2;
+            if ($original === '' || $length < $minimum || $length <= $bestlen || $length > mb_strlen($haystack)) {
                 continue;
             }
-            if (mb_strpos($rest, $name) !== 0) {
+            if (mb_strpos($haystack, $needle) !== 0) {
                 continue;
             }
-            $next = mb_substr($rest, $length, 1);
-            if ($next !== '' && !preg_match('/^[\s,.\-–—]/u', $next)) {
+            if (!$folded) {
+                $next = mb_substr($haystack, $length, 1);
+                if ($next !== '' && !preg_match('/^[\s,.\-–—]/u', $next)) {
+                    continue;
+                }
+            }
+            $best = $original;
+            $bestlen = $length;
+        }
+        return $best;
+    }
+
+    /**
+     * Section whose name is the same unit title, allowing a missing י.
+     *
+     * @param string $title Text through the word הקלטות
+     * @param string[] $sectionnames
+     * @return string
+     */
+    private static function closest_title(string $title, array $sectionnames): string {
+        $wanted = self::fold($title);
+        if (mb_strlen($wanted) < 8) {
+            return '';
+        }
+        $best = '';
+        $bestlen = 0;
+        foreach ($sectionnames as $original) {
+            $original = trim((string) $original);
+            $needle = self::fold(self::normalize($original));
+            $length = mb_strlen($needle);
+            if ($length < 8) {
+                continue;
+            }
+            $shorter = min($length, mb_strlen($wanted));
+            $longer = max($length, mb_strlen($wanted));
+            if ($shorter / $longer < 0.75) {
+                continue;
+            }
+            $prefix = mb_substr($wanted, 0, $length) === $needle
+                    || mb_substr($needle, 0, mb_strlen($wanted)) === $wanted;
+            if (!$prefix || $length <= $bestlen) {
                 continue;
             }
             $best = $original;
             $bestlen = $length;
         }
-
         return $best;
     }
 
@@ -121,8 +200,27 @@ class recording_sections {
      */
     private static function normalize(string $value): string {
         $value = html_entity_decode(strip_tags($value), ENT_QUOTES, 'UTF-8');
-        $value = str_replace(["\xC2\xA0", '׳'], [' ', "'"], $value);
+        $value = preg_replace('/\p{Cf}/u', '', $value);
+        $value = str_replace(
+                ["\xC2\xA0", '׳', '′', '‘', '’', '`', '´'],
+                [' ', "'", "'", "'", "'", "'", "'"],
+                $value
+        );
+        $value = preg_replace('/^\d+\s*[.\-]\s*/u', '', $value);
         $value = preg_replace('/\s+/u', ' ', trim($value));
+        return $value;
+    }
+
+    /**
+     * Comparison key: spaces and י are ignored so a missing letter still matches.
+     *
+     * @param string $value
+     * @return string
+     */
+    private static function fold(string $value): string {
+        $value = self::normalize($value);
+        $value = str_replace(['י', "'", '"', '-', '–', '—', ',', '.'], '', $value);
+        $value = preg_replace('/\s+/u', '', $value);
         return $value;
     }
 }

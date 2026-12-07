@@ -35,6 +35,7 @@ require_once($CFG->dirroot . '/course/lib.php');
 require_once($CFG->dirroot . '/local/stream/locallib.php');
 require_once($CFG->dirroot . '/local/stream/classes/teams_link_sync.php');
 require_once($CFG->dirroot . '/local/stream/classes/recording_sections.php');
+require_once($CFG->dirroot . '/local/stream/classes/embed_recording_helper.php');
 
 list($options, $unrecognized) = cli_get_params(
         [
@@ -56,9 +57,9 @@ if ($unrecognized) {
 if ($options['help']) {
     $help = "Move recording links into the course section named in each file.
 
-The file name should start with: קורס {course id}, {section name}, ...
-If the comma after the section name is missing, the link is matched to the
-longest existing section name that the file name still starts with, then moved.
+The file name should be: קורס {course id}, {section name}, {meeting name}
+When the comma after the section name is missing, the section is taken up to
+the word הקלטות and matched to a section in the course.
 
 Options:
 --courseid=ID       Moodle course id (required)
@@ -108,6 +109,15 @@ cli_writeln('Reorder recording links in course #' . $courseid
         . ' ' . $course->fullname
         . ($dryrun ? ' (dry-run)' : '') . '.');
 cli_writeln('Recordings: ' . count($recordings) . '.');
+$sectionrows = $DB->get_records('course_sections', ['course' => $courseid], 'section ASC', 'id, section, name');
+$sectionlabel = [];
+foreach ($sectionrows as $sectionrow) {
+    $label = trim((string) ($sectionrow->name ?? ''));
+    if ($label !== '') {
+        $sectionlabel[] = $label;
+    }
+}
+cli_writeln('Sections: ' . ($sectionlabel ? implode(' | ', $sectionlabel) : '(none named)'));
 
 $moved = 0;
 $already = 0;
@@ -132,8 +142,35 @@ foreach ($recordings as $rec) {
 
     $activity = \local_stream\teams_link_sync::find_existing_stream($helpobj, $rec);
     if (!$activity || empty($activity->modname)) {
-        cli_writeln('#' . $rec->id . ' no course link yet; section would be ' . $sectionname);
-        $skipped++;
+        if ((int) $rec->status !== local_stream_help::MEETING_STATUS_READY) {
+            cli_writeln('#' . $rec->id . ' no course link yet, and it is not ready; section would be '
+                    . $sectionname);
+            $skipped++;
+            continue;
+        }
+        cli_writeln('#' . $rec->id . ' create link in "' . $sectionname . '"');
+        if (!$dryrun) {
+            $streammodule = $DB->get_record('modules', ['name' => 'stream']);
+            if (!$streammodule) {
+                $streammodule = (object) ['id' => 0, 'name' => 'stream'];
+            }
+            $platformmodule = null;
+            if ((int) $helpobj->config->platform === local_stream_help::PLATFORM_TEAMS) {
+                $platformmodule = $DB->get_record('modules', ['name' => 'msteams']) ?: null;
+            }
+            \local_stream\embed_recording_helper::process_single(
+                    $helpobj,
+                    $rec,
+                    $streammodule,
+                    $platformmodule,
+                    false,
+                    false,
+                    static function(string $msg): void {
+                        cli_writeln($msg);
+                    }
+            );
+        }
+        $moved++;
         continue;
     }
 
