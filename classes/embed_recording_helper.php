@@ -271,9 +271,17 @@ class embed_recording_helper {
                                 ['course' => $platform->course, 'id' => $destination->section]);
                     }
 
-                    if (isset($details['sectionname']) && $details['sectionname']) {
+                    $sectionname = trim((string) ($details['sectionname'] ?? ''));
+                    $matchedname = \local_stream\recording_sections::for_topic(
+                            (int) $platform->course,
+                            (string) $meeting->topic
+                    );
+                    if ($matchedname !== '') {
+                        $sectionname = $matchedname;
+                    }
+                    if ($sectionname !== '') {
                         $namedsection = $DB->get_record('course_sections',
-                                ['course' => $platform->course, 'name' => $details['sectionname']]);
+                                ['course' => $platform->course, 'name' => $sectionname]);
 
                         if ($namedsection && $source) {
                             moveto_module($source, $namedsection);
