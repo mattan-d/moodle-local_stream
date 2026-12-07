@@ -734,7 +734,7 @@ class teams_link_sync {
         $prefix = (string) ($help->config->prefix ?? '');
 
         $matches = [];
-        foreach (['url', 'stream'] as $modname) {
+        foreach (['url', 'page', 'stream'] as $modname) {
             if (!$DB->get_manager()->table_exists($modname)) {
                 continue;
             }
@@ -798,7 +798,7 @@ class teams_link_sync {
         global $DB;
 
         $mods = (int) $help->config->platform === \local_stream_help::PLATFORM_TEAMS
-                ? ['url', 'stream'] : ['stream', 'url'];
+                ? ['url', 'page', 'stream'] : ['stream', 'url', 'page'];
         foreach ($mods as $modname) {
             if (!$DB->get_manager()->table_exists($modname)) {
                 continue;
@@ -849,6 +849,9 @@ class teams_link_sync {
             string $prefix
     ): bool {
         $intro = (string) ($row->intro ?? '');
+        if ($modname === 'page') {
+            $intro .= ' ' . (string) ($row->content ?? '');
+        }
         $external = (string) ($row->externalurl ?? '');
         if ($modname === 'url' && $norm !== '' && self::normalize_link($external) === $norm) {
             return true;

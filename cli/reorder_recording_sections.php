@@ -61,6 +61,8 @@ The file name should be: קורס {course id}, {section name}, {meeting name}
 When the comma after the section name is missing, the section is taken up to
 the word הקלטות and matched to a section in the course.
 
+URL activities and page activities (mod/page/view.php) are both moved.
+
 Options:
 --courseid=ID       Moodle course id (required)
 -n, --dry-run       List moves only; do not change the course
@@ -122,6 +124,7 @@ cli_writeln('Sections: ' . ($sectionlabel ? implode(' | ', $sectionlabel) : '(no
 $moved = 0;
 $already = 0;
 $skipped = 0;
+$handledcms = [];
 
 foreach ($recordings as $rec) {
     $rec->course = $courseid;
@@ -193,6 +196,7 @@ foreach ($recordings as $rec) {
         continue;
     }
 
+    $handledcms[(int) $cm->id] = true;
     if ((int) $cm->section === (int) $section->id) {
         $already++;
         continue;
@@ -210,6 +214,59 @@ foreach ($recordings as $rec) {
 
     moveto_module($cm, $section);
     $moved++;
+}
+
+// Recording links that were added as page activities, not only as URL activities.
+if ($DB->get_manager()->table_exists('page')) {
+    $pagemodule = $DB->get_record('modules', ['name' => 'page'], 'id');
+    $pages = $DB->get_records('page', ['course' => $courseid], 'id ASC', 'id, course, name');
+    foreach ($pages as $page) {
+        $name = trim((string) $page->name);
+        $isrecording = preg_match('/קורס\s*' . $courseid . '/u', $name)
+                || mb_strpos($name, 'הקלטת פגישה') !== false
+                || preg_match('/\.(mp4|mov|webm|mkv|m4v)/iu', $name);
+        if (!$isrecording) {
+            continue;
+        }
+        $sectionname = \local_stream\recording_sections::for_topic($courseid, $name);
+        if ($sectionname === '') {
+            cli_writeln('page #' . $page->id . ' no matching section: ' . $name);
+            $skipped++;
+            continue;
+        }
+        $section = $DB->get_record('course_sections', ['course' => $courseid, 'name' => $sectionname]);
+        if (!$section || !$pagemodule) {
+            cli_writeln('page #' . $page->id . ' section not found: ' . $sectionname);
+            $skipped++;
+            continue;
+        }
+        $cm = $DB->get_record('course_modules', [
+                'course' => $courseid,
+                'module' => $pagemodule->id,
+                'instance' => $page->id,
+        ]);
+        if (!$cm) {
+            cli_writeln('page #' . $page->id . ' has no course module.');
+            $skipped++;
+            continue;
+        }
+        if (!empty($handledcms[(int) $cm->id])) {
+            continue;
+        }
+        if ((int) $cm->section === (int) $section->id) {
+            $already++;
+            continue;
+        }
+        $from = $DB->get_record('course_sections', ['id' => $cm->section], 'id, name, section');
+        $fromname = $from && trim((string) $from->name) !== '' ? $from->name : ('section ' . ($from->section ?? '?'));
+        cli_writeln('page cmid ' . $cm->id . ' move from "' . $fromname . '" to "' . $sectionname . '"');
+        if ($dryrun) {
+            $moved++;
+            continue;
+        }
+        moveto_module($cm, $section);
+        $moved++;
+    }
 }
 
 if (!$dryrun && $moved > 0) {
