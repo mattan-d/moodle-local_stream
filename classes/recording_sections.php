@@ -83,6 +83,26 @@ class recording_sections {
     }
 
     /**
+     * Key for the same recording file, ignoring a Teams " (1)" copy and a trailing display date.
+     *
+     * Different meeting timestamps stay different keys.
+     *
+     * @param string $name Activity name or file name
+     * @return string
+     */
+    public static function duplicate_key(string $name): string {
+        $name = self::normalize($name);
+        $name = (string) preg_replace('/\s*\([^)]{6,160}\)\s*$/u', '', $name);
+        $name = (string) preg_replace('/\.(mp4|mov|webm|mkv|m4v)$/iu', '', $name);
+        $name = (string) preg_replace('/\s*\(\d+\)\s*$/u', '', $name);
+        $name = self::normalize($name);
+        if ($name === '' || mb_strlen($name) < 12) {
+            return '';
+        }
+        return mb_strtolower($name);
+    }
+
+    /**
      * Text after "קורס {id}", with or without the comma that should follow the id.
      *
      * @param int $courseid

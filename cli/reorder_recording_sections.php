@@ -62,6 +62,7 @@ When the comma after the section name is missing, the section is taken up to
 the word הקלטות and matched to a section in the course.
 
 URL activities and page activities (mod/page/view.php) are both moved.
+A second copy of the same recording (another page, URL, or a Teams copy of the same meeting) is removed.
 
 Options:
 --courseid=ID       Moodle course id (required)
@@ -124,6 +125,7 @@ cli_writeln('Sections: ' . ($sectionlabel ? implode(' | ', $sectionlabel) : '(no
 $moved = 0;
 $already = 0;
 $skipped = 0;
+$removed = 0;
 $handledcms = [];
 
 foreach ($recordings as $rec) {
@@ -269,9 +271,103 @@ if ($DB->get_manager()->table_exists('page')) {
     }
 }
 
-if (!$dryrun && $moved > 0) {
+// Same recording linked more than once: keep one activity and drop the copies.
+$copies = [];
+$modulenames = ['url' => 'name', 'page' => 'name', 'stream' => 'name'];
+foreach ($modulenames as $modname => $namefield) {
+    if (!$DB->get_manager()->table_exists($modname)) {
+        continue;
+    }
+    $moduletype = $DB->get_record('modules', ['name' => $modname], 'id');
+    if (!$moduletype) {
+        continue;
+    }
+    $rows = $DB->get_records($modname, ['course' => $courseid], 'id ASC', 'id, course, ' . $namefield);
+    foreach ($rows as $row) {
+        $name = trim((string) ($row->{$namefield} ?? ''));
+        $isrecording = preg_match('/קורס\s*' . $courseid . '/u', $name)
+                || mb_strpos($name, 'הקלטת פגישה') !== false
+                || preg_match('/\.(mp4|mov|webm|mkv|m4v)/iu', $name);
+        if (!$isrecording) {
+            continue;
+        }
+        $key = \local_stream\recording_sections::duplicate_key($name);
+        if ($key === '') {
+            continue;
+        }
+        $cm = $DB->get_record('course_modules', [
+                'course' => $courseid,
+                'module' => $moduletype->id,
+                'instance' => $row->id,
+        ]);
+        if (!$cm) {
+            continue;
+        }
+        $copies[$key][] = [
+                'cmid' => (int) $cm->id,
+                'modname' => $modname,
+                'instance' => (int) $row->id,
+                'name' => $name,
+        ];
+    }
+}
+
+$rank = ['url' => 0, 'page' => 1, 'stream' => 2];
+foreach ($copies as $key => $items) {
+    if (count($items) < 2) {
+        continue;
+    }
+    usort($items, static function(array $a, array $b) use ($rank): int {
+        $ra = $rank[$a['modname']] ?? 9;
+        $rb = $rank[$b['modname']] ?? 9;
+        if ($ra !== $rb) {
+            return $ra <=> $rb;
+        }
+        return $a['cmid'] <=> $b['cmid'];
+    });
+    $keep = array_shift($items);
+    foreach ($items as $dup) {
+        cli_writeln('duplicate ' . $dup['modname'] . ' cmid ' . $dup['cmid']
+                . ' removed; keeping ' . $keep['modname'] . ' cmid ' . $keep['cmid']);
+        $removed++;
+        if ($dryrun) {
+            continue;
+        }
+        course_delete_module($dup['cmid']);
+    }
+}
+
+$recgroups = [];
+foreach ($recordings as $rec) {
+    $key = \local_stream\recording_sections::duplicate_key((string) ($rec->topic ?? ''));
+    if ($key === '') {
+        continue;
+    }
+    $recgroups[$key][] = $rec;
+}
+foreach ($recgroups as $recs) {
+    if (count($recs) < 2) {
+        continue;
+    }
+    $keep = $recs[0];
+    foreach (array_slice($recs, 1) as $dup) {
+        if ((int) $dup->embedded === 5) {
+            continue;
+        }
+        cli_writeln('#' . $dup->id . ' duplicate recording of #' . $keep->id . ', left out of future embeds');
+        if (!$dryrun) {
+            $update = new stdClass();
+            $update->id = $dup->id;
+            $update->embedded = 5;
+            $DB->update_record('local_stream_rec', $update);
+        }
+    }
+}
+
+if (!$dryrun && ($moved > 0 || $removed > 0)) {
     rebuild_course_cache($courseid, true);
 }
 
-cli_writeln('Done. Moved: ' . $moved . ', already in section: ' . $already . ', skipped: ' . $skipped . '.');
+cli_writeln('Done. Moved: ' . $moved . ', already in section: ' . $already
+        . ', skipped: ' . $skipped . ', duplicates removed: ' . $removed . '.');
 exit(0);
