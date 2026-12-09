@@ -4482,6 +4482,12 @@ class local_stream_help {
 
         $drivearg = ($driveid !== null && $driveid !== '') ? $driveid : null;
         $itemid = (string) $data->id;
+        $itemlabel = trim((string) ($data->name ?? ''));
+        if ($itemlabel === '') {
+            $itemlabel = $itemid;
+        } else {
+            $itemlabel .= ' [' . $itemid . ']';
+        }
         $dedupekey = 't_' . substr(sha1(($drivearg ?? '') . '|' . $itemid), 0, 40);
 
         if ($exists = $DB->get_record('local_stream_rec', ['recordingid' => $dedupekey])) {
@@ -4489,7 +4495,7 @@ class local_stream_help {
                 $this->reset_recording_to_initial_status($exists);
                 return true;
             }
-            mtrace('Skip Meeting: ' . $itemid);
+            mtrace('Skip Meeting: ' . $itemlabel);
             return false;
         }
 
@@ -4500,19 +4506,19 @@ class local_stream_help {
                 $this->reset_recording_to_initial_status($exists);
                 return true;
             }
-            mtrace('Skip Meeting (fileid): ' . $itemid);
+            mtrace('Skip Meeting (fileid): ' . $itemlabel);
             return false;
         }
 
         $email = $this->teams_resolve_owner_email($data);
         if ($email === '') {
-            mtrace('Skip Meeting (no owner email and no site admin fallback): ' . $itemid);
+            mtrace('Skip Meeting (no owner email and no site admin fallback): ' . $itemlabel);
             return false;
         }
 
         $download = $this->teams_graph_resolve_download_url($drivearg, $email, $itemid, $data);
         if ($download === '') {
-            mtrace('Skip Meeting (no download URL): ' . $itemid);
+            mtrace('Skip Meeting (no download URL): ' . $itemlabel);
             return false;
         }
 
@@ -4571,7 +4577,7 @@ class local_stream_help {
 
         $DB->insert_record('local_stream_rec', $newrecording);
 
-        mtrace('Added Meeting: ' . $itemid);
+        mtrace('Added Meeting: ' . $itemlabel);
 
         return true;
     }
