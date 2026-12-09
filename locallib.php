@@ -4014,18 +4014,32 @@ class local_stream_help {
         }
         $this->teamsgraphuseserversidefilter = true;
         $cutoff = $this->teams_listing_cutoff_timestamp();
+        $cutofflabel = userdate($cutoff, '%Y-%m-%d %H:%M');
+        mtrace('Teams SharePoint: site "' . $sitesegment . '", files created since ' . $cutofflabel
+                . ' (unix ' . $cutoff . ').');
         $drivesresponse = $this->teams_make_request('/sites/' . $sitesegment . '/drives');
         if (!$drivesresponse || empty($drivesresponse->value)) {
             mtrace('Teams SharePoint: no drives returned (check teamssharepointsite value and Sites.Read.All / Files.Read.All).');
             return;
         }
+        mtrace('Teams SharePoint: ' . count($drivesresponse->value) . ' drive(s) on the site.');
         foreach ($drivesresponse->value as $drive) {
             $driveid = isset($drive->id) ? (string) $drive->id : '';
             $drivename = isset($drive->name) ? (string) $drive->name : '';
             if ($driveid === '') {
                 continue;
             }
-            mtrace('Teams SharePoint: scanning drive "' . $drivename . '" (' . $driveid . ')');
+            $drivetype = isset($drive->driveType) ? (string) $drive->driveType : '';
+            $driveurl = isset($drive->webUrl) ? (string) $drive->webUrl : '';
+            $drivebits = ['id=' . $driveid];
+            if ($drivetype !== '') {
+                $drivebits[] = 'type=' . $drivetype;
+            }
+            if ($driveurl !== '') {
+                $drivebits[] = 'url=' . $driveurl;
+            }
+            $drivebits[] = 'since=' . $cutofflabel;
+            mtrace('Teams SharePoint: scanning drive "' . $drivename . '" (' . implode(', ', $drivebits) . ')');
             $this->teams_sp_walk_drive($driveid, 'root', '', $drivename, $cutoff);
         }
     }
@@ -4467,6 +4481,38 @@ class local_stream_help {
     }
 
     /**
+     * Human-readable label for Teams listing logs: name, recording date, Graph id.
+     *
+     * @param object $data Graph driveItem or meeting recording.
+     * @return string
+     */
+    private function teams_meeting_log_label($data): string {
+        $itemid = isset($data->id) ? (string) $data->id : '';
+        $name = trim((string) ($data->name ?? ''));
+        $datets = false;
+        if (!empty($data->media->recordingStartDateTime)) {
+            $datets = strtotime((string) $data->media->recordingStartDateTime);
+        }
+        if ($datets === false && !empty($data->createdDateTime)) {
+            $datets = strtotime((string) $data->createdDateTime);
+        }
+        if ($datets === false && !empty($data->lastModifiedDateTime)) {
+            $datets = strtotime((string) $data->lastModifiedDateTime);
+        }
+        $parts = [];
+        if ($name !== '') {
+            $parts[] = $name;
+        }
+        if ($datets !== false && $datets > 0) {
+            $parts[] = userdate($datets, '%Y-%m-%d %H:%M');
+        }
+        if ($itemid !== '') {
+            $parts[] = '[' . $itemid . ']';
+        }
+        return $parts ? implode(' | ', $parts) : 'unknown';
+    }
+
+    /**
      * Adds a meeting to the database (Teams / Graph drive item).
      *
      * @param object $data Graph driveItem from listing.
@@ -4482,12 +4528,7 @@ class local_stream_help {
 
         $drivearg = ($driveid !== null && $driveid !== '') ? $driveid : null;
         $itemid = (string) $data->id;
-        $itemlabel = trim((string) ($data->name ?? ''));
-        if ($itemlabel === '') {
-            $itemlabel = $itemid;
-        } else {
-            $itemlabel .= ' [' . $itemid . ']';
-        }
+        $itemlabel = $this->teams_meeting_log_label($data);
         $dedupekey = 't_' . substr(sha1(($drivearg ?? '') . '|' . $itemid), 0, 40);
 
         if ($exists = $DB->get_record('local_stream_rec', ['recordingid' => $dedupekey])) {
@@ -4589,7 +4630,7 @@ class local_stream_help {
 
         $site = isset($this->config->teamssharepointsite) ? trim((string) $this->config->teamssharepointsite) : '';
         if ($site !== '') {
-            mtrace('Teams: listing from SharePoint site (Graph drives).');
+            mtrace('Teams: listing from SharePoint site (Graph drives): ' . $site);
             $this->listing_teams_sharepoint_site($site);
             return;
         }
