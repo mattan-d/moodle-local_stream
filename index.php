@@ -294,8 +294,16 @@ foreach ($data as $row) {
     }
     if ($recordingurl && !$locked) {
         $icon = $icons['preview'];
-        $buttons .= $OUTPUT->action_icon($recordingurl, $icon, null,
-                ['class' => $menuitemclass . ' preview-mode', 'data-jwt' => $jwt], true);
+        // Webex without sync has no Stream video to embed: open the Webex playback page instead.
+        $webexnosync = (int) $help->config->platform === $help::PLATFORM_WEBEX
+                && (int) $help->config->storage === $help::STORAGE_NODOWNLOAD;
+        if ($webexnosync) {
+            $buttons .= $OUTPUT->action_icon($recordingurl, $icon, null,
+                    ['class' => $menuitemclass, 'target' => '_blank', 'rel' => 'noopener'], true);
+        } else {
+            $buttons .= $OUTPUT->action_icon($recordingurl, $icon, null,
+                    ['class' => $menuitemclass . ' preview-mode', 'data-jwt' => $jwt], true);
+        }
     }
 
     // Visible button.
